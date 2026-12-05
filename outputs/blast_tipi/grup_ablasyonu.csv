@@ -1,0 +1,16 @@
+siniflandirici,kume,oznitelik_sayisi,dengeli_dogruluk,sure_sn
+lr,tumu,114,0.5798944509259238,0.9
+lr,cikar:bazofili,110,0.5810754090665993,0.7
+lr,cikar:kromatin,77,0.590026808501996,0.4
+lr,cikar:nc,109,0.5638505328227381,0.4
+lr,cikar:nukleol,110,0.5637078023722967,1.1
+lr,cikar:renk,82,0.5922153420754324,0.4
+lr,cikar:sekil,100,0.5687255581155519,0.5
+lr,cikar:sitdoku,96,0.582781404648161,0.8
+lr,yalniz:bazofili,4,0.5409704091004484,0.1
+lr,yalniz:kromatin,37,0.4982678653767896,0.3
+lr,yalniz:nc,5,0.6105139875841432,0.1
+lr,yalniz:nukleol,4,0.5915458817281705,0.1
+lr,yalniz:renk,32,0.5173431601085879,0.1
+lr,yalniz:sekil,14,0.6956783701875016,0.1
+lr,yalniz:sitdoku,18,0.5788646855153603,0.1

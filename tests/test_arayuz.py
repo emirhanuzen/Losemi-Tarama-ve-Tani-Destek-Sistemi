@@ -3,8 +3,10 @@ Streamlit arayüzünün uçtan uca testi (streamlit.testing.v1.AppTest; tarayıc
 
 Kontroller:
 1. Ana uygulama (varsayılan Analiz sayfası) ve dört sayfanın her biri hatasız açılıyor.
-2. 7 hazır örnek görüntünün hepsi analiz ediliyor; risk seviyesi outputs/risk/ornek_raporlar_kalibre.csv ile aynı;
-   PDF indirme butonu geçerli bir PDF veriyor.
+2. Model seçicinin varsayılanı v2. 7 hazır örnek görüntünün hepsi seçilebilen HER modelle (v2, v4) analiz ediliyor:
+   - risk seviyesi v2'de outputs/risk/ornek_raporlar_kalibre.csv ile, diğer modellerde aynı görüntünün doğrudan
+     src.pipeline.run_pipeline(model_key=...) sonucuyla aynı;
+   - sayfada kullanılan model yazıyor; PDF indirme butonu geçerli bir PDF veriyor ve PDF'te model dosyası adı var.
 3. İlk örnekte "Üç yöntemi karşılaştır" anahtarı ve hücre seçimi çalışıyor.
 4. Bozuk dosya anlaşılır hata mesajı veriyor; hücresiz görüntü uygulamayı çökertmeden uyarı veriyor.
 
@@ -29,6 +31,7 @@ APP = str(ROOT / "app" / "streamlit_app.py")
 PAGES = ["sayfa_analiz", "sayfa_performans", "sayfa_yontem", "sayfa_hakkinda"]
 TIMEOUT = 300   # sn; ilk analizde model yükleme ve büyük görüntüler (2592x1944) dahil
 INPUT_KEY = "analiz_girdisi"
+MODEL_KEY = "model_secimi"
 
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -136,20 +139,69 @@ def check_pages() -> list[str]:
     return errors
 
 
-def check_examples() -> list[str]:
+def check_default_model() -> list[str]:
     """
-    7 hazır örneğin her birini arayüzden analiz eder; risk seviyesi ve PDF'i doğrular.
+    Model seçicinin bulunduğunu ve varsayılanın v2 olduğunu doğrular.
+
+    Döndürür:
+        Hata metinleri listesi.
+    """
+    from src.config import DEFAULT_ANALYSIS_MODEL
+
+    at = AppTest.from_file(APP, default_timeout=TIMEOUT).run()
+    selector = at.radio(key=MODEL_KEY)
+    ok = selector.value == DEFAULT_ANALYSIS_MODEL == "v2" and list(selector.options) == ["v2 (varsayılan)",
+                                                                                         "v4 (araştırma modeli)"]
+    print(f"  model seçici: {'OK' if ok else 'BAŞARISIZ'} (seçenekler {list(selector.options)}, varsayılan "
+          f"{selector.value})")
+    return [] if ok else [f"model seçici: değer {selector.value}, seçenekler {list(selector.options)}"]
+
+
+def expected_levels(model_key: str, examples: pd.DataFrame) -> dict[str, str]:
+    """
+    Hazır örneklerin beklenen risk seviyelerini döndürür.
+
+    v2 için kayıtlı örnek rapor tablosu (outputs/risk/ornek_raporlar_kalibre.csv) kullanılır. Diğer modellerin kayıtlı
+    tablosu yok; beklenen seviye, aynı görüntünün arayüz dışında src.pipeline.run_pipeline ile o modelle analiz
+    sonucudur (arayüz ile pipeline tutarlılığı).
+
+    Parametreler:
+        model_key: config.ANALYSIS_MODELS anahtarı.
+        examples: app.ortak.example_images çıktısı.
+
+    Döndürür:
+        {görüntü dosya adı: risk seviyesi} sözlüğü.
+    """
+    if model_key == "v2":
+        table = pd.read_csv(ROOT / "outputs" / "risk" / "ornek_raporlar_kalibre.csv")
+        return dict(zip(table["goruntu"], table["seviye_pipeline"]))
+    from src.pipeline import run_pipeline
+    from src.utils import resolve_path
+    return {Path(p).name: run_pipeline(resolve_path(p), model_key=model_key)["risk"]["risk_seviyesi"]
+            for p in examples["dosya_yolu"]}
+
+
+def check_examples(model_key: str, interactions: bool) -> list[str]:
+    """
+    7 hazır örneğin her birini arayüzde seçilen modelle analiz eder; risk seviyesini, gösterilen modeli ve PDF'i
+    doğrular.
+
+    Parametreler:
+        model_key: Model seçicide seçilecek config.ANALYSIS_MODELS anahtarı.
+        interactions: True ise ilk örnekte yöntem karşılaştırması ve hücre seçimi de denenir.
 
     Döndürür:
         Hata metinleri listesi.
     """
     from app.ortak import example_images
+    from src.config import ANALYSIS_MODELS
 
-    expected = pd.read_csv(ROOT / "outputs" / "risk" / "ornek_raporlar_kalibre.csv")
-    expected = dict(zip(expected["goruntu"], expected["seviye_pipeline"]))
+    spec = ANALYSIS_MODELS[model_key]
     examples = example_images()
+    expected = expected_levels(model_key, examples)
     errors = []
     at = AppTest.from_file(APP, default_timeout=TIMEOUT).run()
+    at.radio(key=MODEL_KEY).set_value(model_key)
     for i, row in examples.iterrows():
         start = time.time()
         at.selectbox[0].set_value(i)
@@ -160,16 +212,23 @@ def check_examples() -> list[str]:
         level = risk_level_shown(at)
         pdf = pdf_from_button(at)
         ok_pdf = pdf is not None and pdf.startswith(b"%PDF") and len(pdf) > 10_000
+        ok_pdf_model = pdf is not None and spec["dosya"].encode() in pdf
         ok_level = level == expected.get(name)
+        ok_shown = any(m.value.startswith(f"Kullanılan model: **{spec['ad']}**") for m in at.markdown)
         print(f"  [{i + 1}/{len(examples)}] {row['metin']}: risk {level} (beklenen {expected.get(name)}), "
-              f"PDF {'OK' if ok_pdf else 'YOK'} ({0 if pdf is None else len(pdf) // 1024} KB), "
+              f"PDF {'OK' if ok_pdf else 'YOK'} ({0 if pdf is None else len(pdf) // 1024} KB, model "
+              f"{'yazıyor' if ok_pdf_model else 'YAZMIYOR'}), sayfada model {'OK' if ok_shown else 'YOK'}, "
               f"{time.time() - start:.1f} sn" + (f", sorun: {found}" if found else ""))
-        errors += [f"{name}: {p}" for p in found]
+        errors += [f"{model_key} {name}: {p}" for p in found]
         if not ok_level:
-            errors.append(f"{name}: risk seviyesi {level}, beklenen {expected.get(name)}")
+            errors.append(f"{model_key} {name}: risk seviyesi {level}, beklenen {expected.get(name)}")
         if not ok_pdf:
-            errors.append(f"{name}: PDF indirme butonu geçerli PDF vermedi")
-        if i == 0:
+            errors.append(f"{model_key} {name}: PDF indirme butonu geçerli PDF vermedi")
+        if not ok_pdf_model:
+            errors.append(f"{model_key} {name}: PDF'te model dosyası adı ({spec['dosya']}) yok")
+        if not ok_shown:
+            errors.append(f"{model_key} {name}: sayfada kullanılan model yazmıyor")
+        if i == 0 and interactions:
             errors += check_interactions(at)
     return errors
 
@@ -259,8 +318,13 @@ def main() -> int:
     errors = []
     print("1) Sayfalar")
     errors += check_pages()
-    print("2) Hazır örnekler")
-    errors += check_examples()
+    from src.config import ANALYSIS_MODELS
+
+    print("2) Model seçici ve hazır örnekler")
+    errors += check_default_model()
+    for k, model_key in enumerate(ANALYSIS_MODELS):
+        print(f" Model {ANALYSIS_MODELS[model_key]['ad']}")
+        errors += check_examples(model_key, interactions=k == 0)
     print("3) Hatalı girdiler")
     errors += check_bad_inputs()
     print(f"\nSüre: {time.time() - start:.0f} sn")

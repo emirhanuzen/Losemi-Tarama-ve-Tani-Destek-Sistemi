@@ -29,21 +29,39 @@ from app.ortak import (
     to_display,
     top_features,
 )
-from src.config import CLASS_NAMES, RISK_NO_CELL_LEVEL
+from src.config import ANALYSIS_MODELS, CLASS_NAMES, DEFAULT_ANALYSIS_MODEL, RISK_NO_CELL_LEVEL
 from src.dataset import CLASS_COLORS
 from src.risk_report import METHOD_NAMES, dominant_label, fmt_pct
 
 UPLOAD_TYPES = ["jpg", "jpeg", "png", "tif", "tiff"]
 GRID_COLUMNS = 6       # Hücre ızgarasında satır başına kırpım: 1080p ekranda kırpımlar ~150 px kalır
 INPUT_KEY = "analiz_girdisi"
+MODEL_KEY = "model_secimi"
 
 
-def choose_input() -> None:
+def choose_model() -> str:
+    """
+    Sınıflandırıcı modeli seçtirir (her seçeneğin altında kısa açıklamasıyla); varsayılan v2.
+
+    Döndürür:
+        Seçilen config.ANALYSIS_MODELS anahtarı.
+    """
+    keys = list(ANALYSIS_MODELS)
+    return st.radio("Sınıflandırıcı model", keys, index=keys.index(DEFAULT_ANALYSIS_MODEL), key=MODEL_KEY,
+                    format_func=lambda k: ANALYSIS_MODELS[k]["ad"],
+                    captions=[ANALYSIS_MODELS[k]["aciklama"] for k in keys],
+                    help="Model değiştirildiğinde sonuçlar yeniden analizle güncellenir (Analiz et).")
+
+
+def choose_input(model_key: str) -> None:
     """
     Görüntü kaynağını (hazır örnek veya yükleme) seçtirir; "Analiz et" ile seçimi oturum durumuna yazar.
 
-    Analiz girdisi st.session_state'te tutulur; böylece sayfadaki başka bir etkileşim (hücre seçimi, yöntem
-    karşılaştırması anahtarı) sonuçları kaybettirmez.
+    Analiz girdisi (görüntü ve model) st.session_state'te tutulur; böylece sayfadaki başka bir etkileşim (hücre
+    seçimi, yöntem karşılaştırması anahtarı) sonuçları kaybettirmez.
+
+    Parametreler:
+        model_key: Seçili sınıflandırıcı (choose_model çıktısı); butona basıldığında girdiyle birlikte saklanır.
     """
     source = st.radio("Görüntü kaynağı", ["Hazır örnek", "Görüntü yükle"], horizontal=True,
                       help="Hazır örnekler, kaynağı bilinmeyen kilitli test görüntülerinden seçildi "
@@ -67,7 +85,7 @@ def choose_input() -> None:
         if uploaded is not None:
             data, name = uploaded.getvalue(), uploaded.name
     if st.button("Analiz et", type="primary", disabled=data is None, icon=":material/play_arrow:"):
-        st.session_state[INPUT_KEY] = {"veri": data, "ad": name}
+        st.session_state[INPUT_KEY] = {"veri": data, "ad": name, "model": model_key}
 
 
 def show_preprocessing(result: dict) -> None:
@@ -206,7 +224,7 @@ def show_cells(result: dict) -> None:
                      column_config={c: st.column_config.NumberColumn(format="%.3f")
                                     for c in table.columns if c not in ("Grup", "Öznitelik")})
         st.caption("Medyanlar veri setindeki tüm hücrelerden (eritrosit çapı 10 px referans ölçeği; d = eritrosit "
-                   "çapı). Model 58 özniteliğin tamamını kullanır.")
+                   f"çapı). Model {result['model']['oznitelik_sayisi']} özniteliğin tamamını kullanır.")
 
 
 def show_result(result: dict) -> None:
@@ -240,7 +258,9 @@ def show_result(result: dict) -> None:
         k3.metric("Healthy", counts["Healthy"])
         st.markdown(f"**Baskın lösemi tipi:** {dominant_label(risk)}")
         low, high = risk["esikler"]
-        st.caption(f"Eşikler: Düşük < {low:.2f} ≤ Orta < {high:.2f} ≤ Yüksek (geliştirme setinden seçildi). "
+        source = ("geliştirme setinden seçildi" if result["model"]["varsayilan"]
+                  else "bu modelin eğitim verisinden seçildi")
+        st.caption(f"Eşikler: Düşük < {low:.2f} ≤ Orta < {high:.2f} ≤ Yüksek ({source}). "
                    "Baskın tip yalnızca Orta/Yüksek riskte gösterilir.")
         st.markdown(f"**Güven durumu:** {risk['guven']}")
         for reason in risk["guven_nedenleri"]:
@@ -291,22 +311,30 @@ def page() -> None:
     """Analiz sayfasını çizer."""
     st.title("Lösemi Tarama — Analiz")
     disclaimer()
+    model_key = choose_model()
     try:
-        load_model_cached()
+        load_model_cached(model_key)
     except Exception as exc:  # noqa: BLE001 — model dosyası yoksa sayfa anlaşılır mesajla durur
-        st.error(f"Sınıflandırıcı yüklenemedi: {exc}. `python -m src.classifier` ile modeli üretin.")
+        command = "`python -m src.classifier`" if model_key == DEFAULT_ANALYSIS_MODEL else "`python -m src.leukemiaattri son`"
+        st.error(f"Sınıflandırıcı yüklenemedi ({ANALYSIS_MODELS[model_key]['dosya']}): {exc}. {command} ile modeli "
+                 "üretin.")
         return
 
-    choose_input()
+    choose_input(model_key)
     current = st.session_state.get(INPUT_KEY)
     if current is None:
         st.info("Bir hazır örnek seçin veya görüntü yükleyin, ardından **Analiz et**'e basın.",
                 icon=":material/info:")
         return
 
+    used_model = current.get("model", DEFAULT_ANALYSIS_MODEL)
     st.subheader(f"Sonuçlar: {current['ad']}")
+    st.markdown(f"Kullanılan model: **{ANALYSIS_MODELS[used_model]['ad']}** — {ANALYSIS_MODELS[used_model]['aciklama']}")
+    if used_model != model_key:
+        st.info(f"Seçili model ({ANALYSIS_MODELS[model_key]['ad']}) bu analizdekinden farklı. Sonuçları bu modelle "
+                "görmek için **Analiz et**'e basın.", icon=":material/info:")
     try:
-        result = analyze_with_progress(current["veri"], current["ad"])
+        result = analyze_with_progress(current["veri"], current["ad"], used_model)
     except ValueError as exc:
         st.error(str(exc), icon=":material/error:")
         return
@@ -324,4 +352,4 @@ def page() -> None:
         show_cells(result)
     with st.expander("d) Sonuç", expanded=True, icon=":material/assignment:"):
         show_result(result)
-    show_pdf_button(result, image_key(current["veri"]))
+    show_pdf_button(result, f"{image_key(current['veri'])}_{used_model}")

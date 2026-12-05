@@ -21,6 +21,7 @@ from streamlit.runtime.scriptrunner import add_script_run_ctx, get_script_run_ct
 
 from src.config import (
     CLASS_NAMES,
+    DEFAULT_ANALYSIS_MODEL,
     IMAGE_SIZE,
     OUTPUTS_DIR,
     RISK_NO_CELL_LEVEL,
@@ -191,15 +192,18 @@ def output_csv(stage: str, name: str) -> pd.DataFrame | None:
 
 
 @st.cache_resource(show_spinner="Model yükleniyor...")
-def load_model_cached():
+def load_model_cached(model_key: str = DEFAULT_ANALYSIS_MODEL) -> dict:
     """
-    Kalibre sınıflandırıcıyı bir kez yükler (tüm oturumlar paylaşır).
+    Seçilen sınıflandırıcıyı bir kez yükler (tüm oturumlar paylaşır) ve kimlik bilgisini döndürür.
+
+    Parametreler:
+        model_key: config.ANALYSIS_MODELS anahtarı ("v2" varsayılan, "v4" araştırma modeli).
 
     Döndürür:
-        (model, meta veri sözlüğü) — src.pipeline.get_model ile aynı nesne.
+        src.pipeline.model_info çıktısı (model, src.pipeline.get_model önbelleğine yüklenir).
     """
-    from src.pipeline import get_model
-    return get_model()
+    from src.pipeline import model_info
+    return model_info(model_key)
 
 
 @st.cache_data(show_spinner=False)
@@ -345,23 +349,24 @@ def image_key(data: bytes) -> str:
 
 
 @st.cache_data(show_spinner=False, max_entries=16)
-def analyze_cached(data: bytes, name: str, _progress=None) -> dict:
+def analyze_cached(data: bytes, name: str, model_key: str = DEFAULT_ANALYSIS_MODEL, _progress=None) -> dict:
     """
-    Görüntüyü uçtan uca pipeline'dan geçirir; aynı görüntü (aynı baytlar) için sonuç önbellekten gelir.
+    Görüntüyü uçtan uca pipeline'dan geçirir; aynı görüntü ve aynı model için sonuç önbellekten gelir.
 
     Parametreler:
         data: Görüntü dosyasının baytları (önbellek anahtarı bu içeriğin özetidir).
         name: Raporda görünecek dosya adı.
+        model_key: Sınıflandırıcı (config.ANALYSIS_MODELS anahtarı; önbellek anahtarına girer).
         _progress: İsteğe bağlı ilerleme geri çağrısı (alt çizgili: önbellek anahtarına girmez).
 
     Döndürür:
         src.pipeline.run_pipeline çıktısı.
     """
     from src.pipeline import run_pipeline
-    return run_pipeline(decode_image(data), image_name=name, progress=_progress)
+    return run_pipeline(decode_image(data), image_name=name, progress=_progress, model_key=model_key)
 
 
-def analyze_with_progress(data: bytes, name: str) -> dict:
+def analyze_with_progress(data: bytes, name: str, model_key: str = DEFAULT_ANALYSIS_MODEL) -> dict:
     """
     Analizi ayrı bir iş parçacığında çalıştırır ve ana iş parçacığında aşama aşama ilerleme çubuğu gösterir.
 
@@ -372,6 +377,7 @@ def analyze_with_progress(data: bytes, name: str) -> dict:
     Parametreler:
         data: Görüntü baytları.
         name: Görüntü adı.
+        model_key: Sınıflandırıcı (config.ANALYSIS_MODELS anahtarı).
 
     Döndürür:
         run_pipeline çıktısı.
@@ -386,7 +392,7 @@ def analyze_with_progress(data: bytes, name: str) -> dict:
 
     def work() -> None:
         try:
-            state["sonuc"] = analyze_cached(data, name, _progress=report)
+            state["sonuc"] = analyze_cached(data, name, model_key, _progress=report)
         except Exception as exc:  # noqa: BLE001 — hata ana iş parçacığında kullanıcıya gösterilir
             state["hata"] = exc
 
@@ -431,7 +437,7 @@ def pdf_bytes(key: str, _result: dict) -> bytes:
     PDF geçici bir klasöre yazılır, okunur ve silinir (reports/ altına dosya bırakılmaz).
 
     Parametreler:
-        key: Görüntü özeti (önbellek anahtarı).
+        key: Görüntü özeti + model anahtarı (önbellek anahtarı; aynı görüntünün iki modelle raporu karışmasın).
         _result: run_pipeline çıktısı (anahtara girmez).
 
     Döndürür:

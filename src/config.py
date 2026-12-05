@@ -68,6 +68,7 @@ STAGE_OUTPUT_DIRS = {
     "external": OUTPUTS_DIR / "external",
     "multicenter": OUTPUTS_DIR / "multicenter",
     "leukemiaattri": OUTPUTS_DIR / "leukemiaattri",
+    "blast_tipi": OUTPUTS_DIR / "blast_tipi",
 }
 # ALL-IDB görüntüsü içeren figürler ve dış veri ara dosyaları (git dışı: data/ .gitignore kapsamında)
 EXTERNAL_PROCESSED_DIR = DATA_DIR / "processed" / "external"
@@ -537,3 +538,96 @@ LEUKEMIAATTRI_PARAMS = {"learning_rate": 0.05, "max_leaf_nodes": 15, "max_iter":
 LEUKEMIAATTRI_BOOTSTRAP = 2000
 # Adım 10 son modeli. Varsayılan model (ACTIVE_MODEL_FILE) DEĞİŞMEZ.
 LEUKEMIAATTRI_MODEL_FILE = "losemi_siniflandirici_v4_kalibre"
+
+# ---------------------------------------------------------------------------
+# Arayüz ve pipeline'da seçilebilen sınıflandırıcılar
+# ---------------------------------------------------------------------------
+# Varsayılan v2 kalır (kilitli testi olan tek model). v4 yalnızca araştırma seçeneği: görülmemiş laboratuvarda
+# ALL/AML ayrımı yok (Adım 10, LOSO A ALL→ALL 0.08). Ayrıca v4 uzman kutularından kırpılan LeukemiaAttri hücreleriyle
+# eğitildi, pipeline ise K-means segmentasyonu kullanır. v3'ün dış test seti olmadığı için listede yok.
+# Risk eşikleri: v2 için RISK_THRESHOLDS; diğerleri için modelin kendi meta verisindeki "risk_esikleri".
+# ---------------------------------------------------------------------------
+# Adım 11: ALL/AML blast ayrımı, yüksek çözünürlüklü öznitelikler (python -m src.blast_type)
+# ---------------------------------------------------------------------------
+# Hücre tabloları ve görüntü içeren kontrol figürleri (git dışı; LeukemiaAttri lisansı belirsiz)
+BLAST_PROCESSED_DIR = PROCESSED_DATA_DIR / "blast_tipi"
+# Çalışma ölçeği: eritrosit çapı 30 px. LeukemiaAttri'nin en-boy düzeltilmiş 640×427 görüntüsünde eritrosit çapı TRAIN
+# medyanı 12.0 px (256 px uzayı) / 0.4 = 30 px; yani LA hücreleri DOĞAL çözünürlükte, hiç yeniden boyutlanmadan
+# kullanılır (kırpım figüründe blast ~55 px, eritrosit ~30-35 px). Bu ölçekte 1 µm ≈ 4 px (eritrosit ~7.5 µm), bir
+# nükleol (1-3 µm) 4-12 px çapında; Adım 4-10'un referans ölçeğinde (10 px) aynı nükleol 1-4 px'ti. Daha büyük ölçek
+# (ör. 40 px) yeni bilgi eklemez, LA görüntüleri zaten bu çözünürlükte. Dış veriler (ALL-IDB2 ~71 px, Münih ~94 px)
+# yalnızca küçültülerek bu ölçeğe getirilir.
+BLAST_RBC_PX = 30.0
+# LA görüntü başına eritrosit tahmini gürültülü (Adım 10); tüm set aynı büyütmede olduğu için sabit 30 px kullanılır.
+BLAST_LA_NATIVE_RBC_PX = 30.0
+# Uzman kutusu çevresinde bağlam payı (kutu kenarının oranı): zemin (plazma) rengi bu halkadan da örneklenir.
+BLAST_CONTEXT = 0.25
+# Hücre maskesi kutunun iç elipsiyle sınırlanır (komşu eritrositler kutunun köşelerine girer). Elips kutudan %15
+# büyük: kırpım figüründe kutular hücreyi zaman zaman birkaç piksel kesiyor (özellikle nötrofil ve kenar hücreleri).
+BLAST_CELL_ELLIPSE = 1.15
+# Sitoplazma kalınlığı üst sınırı: çekirdekten 0.4 × eritrosit çapı (~12 px ≈ 3 µm). Kontrol figüründe monosit /
+# nötrofil sitoplazması ~8-11 px; daha uzağa uzanan zemin dışı bölgeler hücreye değen komşu eritrosit loblarıydı.
+BLAST_CYTO_MAX_WIDTH = 0.4
+# Dokunun gri seviye sayısı (maskeli GLCM): 32 seviye, ~1500-2500 px'lik çekirdekte matris seyrek kalmasın diye.
+BLAST_GLCM_LEVELS = 32
+# Kromatin çok ölçekli: 1, 2, 4, 8 px ≈ 0.25-2 µm (ince kromatin ağı → kaba topaklar). Sitoplazma ince halka (çoğu
+# blastta 3-8 px) olduğu için yalnızca 1 ve 2 px.
+BLAST_GLCM_NUCLEUS_DIST = (1, 2, 4, 8)
+BLAST_GLCM_CYTO_DIST = (1, 2)
+# LBP (uniform): (P, R) = (8, 1), (16, 2), (24, 3); 0.25-0.75 µm komşuluk (Ojala ve ark., 2002 standart üçlüsü).
+BLAST_LBP = ((8, 1), (16, 2), (24, 3))
+# Gabor filtre bankası: 3 frekans × 4 yön. Dalga boyu 1/f = 4, 7, 12 px ≈ 1, 1.75, 3 µm: kromatin taneciği,
+# kromatin ağı ve nükleol / topak ölçeği. σ = 0.56 / f (yaklaşık bir oktav bant genişliği).
+BLAST_GABOR_FREQ = (0.25, 0.14, 0.08)
+BLAST_GABOR_ANGLES = 4
+# Nükleol: çekirdek içinde beyaz top-hat, disk yarıçapı 4 px (≈1 µm; 1-3 µm'lik nükleolu yakalar, daha geniş açık
+# alanları bastırır). Eşik 8 L*, en küçük alan 8 px (≈0.5 µm²): maske kontrol figüründe 5 L* / 6 px ile nükleolü
+# olmayan lenfositlerde bile 3-14 "nükleol" sayılıyordu (kromatin aralıkları); daha sıkı eşikle yalnızca belirgin
+# açık lekeler kalır. Çekirdek kenarındaki açık geçiş halkası 2 px aşındırmayla dışlanır.
+BLAST_NUCLEOLUS_RADIUS = 4
+BLAST_NUCLEOLUS_CONTRAST = 8.0
+BLAST_NUCLEOLUS_MIN_AREA = 8
+# Granül (koyu) ve vakuol (açık) lekeler: sitoplazmada siyah / beyaz top-hat, yarıçap 2 ve 3 px (≈0.5 ve 0.75 µm),
+# eşik 6 L*. Sitoplazması 30 pikselden az olan hücrelerde sitoplazma öznitelikleri NaN (ölçülemez; lenfoblastta sık).
+BLAST_GRANULE_RADIUS = 2
+BLAST_VACUOLE_RADIUS = 3
+BLAST_SPOT_CONTRAST = 6.0
+BLAST_MIN_CYTO_PX = 30
+# Dış veriler (merkez hücre, uzman kutusu yok): hücre maskesi çekirdek merkezli diskle sınırlanır. Yarıçap 1.1 ×
+# eritrosit çapı ≈ 8 µm: blast çapı 10-18 µm'nin üst sınırı; dışındaki zemin dışı pikseller komşu eritrositlerdir.
+BLAST_EXTERNAL_DISK = 1.1
+# Deneyler: öznitelik seçiminde karşılıklı bilgi ile en iyi 30 öznitelik (~100 özniteliğin üçte biri; her CV katının
+# eğitim kısmında seçilir). L1 seçimi: lojistik regresyon C = 0.05 (standartlaştırılmış özniteliklerde ~10-30 sıfır
+# olmayan katsayı bırakan güçlü seyreklik).
+BLAST_MI_K = 30
+BLAST_L1_C = 0.05
+# Sınıflandırıcılar sabit, makul varsayılanlarla (iç ayar yok; yapılandırmalar aynı koşulda karşılaştırılsın):
+# HGB Adım 10 ile aynı (lr 0.05, 15 yaprak, 300 iterasyon); SVM RBF C = 1, gamma "scale"; lojistik regresyon C = 1.
+# Hepsinde sınıf dengeli ağırlık (ALL 1510 / AML 1762 blast).
+BLAST_HGB_PARAMS = {"learning_rate": 0.05, "max_leaf_nodes": 15, "max_iter": 300, "early_stopping": False}
+BLAST_SVM_C = 1.0
+BLAST_LR_C = 1.0
+# İki aşamalı modelin ikinci aşaması, eğitim hastalarında 5 katlı iç CV'nin katlar dışı öznitelik olasılıklarıyla
+# eğitilir (birinci aşamanın eğitim verisindeki iyimser tahminleri sızmasın).
+BLAST_INNER_FOLDS = 5
+# Ön kayıtlı "belirgin kazanç" (v5 için): seçilen yapılandırmanın LA-CV dengeli doğruluğu referanstan (a, en iyi
+# sınıflandırıcı) en az 0.10 yüksek VE LA TEST %95 güven aralığının alt sınırı v4'ün LA TEST nokta değerinden (0.613)
+# yüksek. İkisi de sağlanmazsa v5 kaydedilmez.
+BLAST_GAIN_MIN = 0.10
+BLAST_V4_LA_TEST = 0.613
+BLAST_MODEL_FILE = "losemi_blast_tipi_v5"
+
+ANALYSIS_MODELS = {
+    "v2": {
+        "dosya": ACTIVE_MODEL_FILE,
+        "ad": "v2 (varsayılan)",
+        "aciklama": "Varsayılan model: Kaggle veri setiyle eğitildi, kilitli test setinde doğrulandı.",
+    },
+    "v4": {
+        "dosya": LEUKEMIAATTRI_MODEL_FILE,
+        "ad": "v4 (araştırma modeli)",
+        "aciklama": "Araştırma modeli: dört veri kaynağıyla eğitildi, farklı laboratuvarlarda sağlıklı hücreleri "
+                    "daha iyi tanıyor, ancak görülmemiş laboratuvarlarda ALL/AML ayrımı sınırlı.",
+    },
+}
+DEFAULT_ANALYSIS_MODEL = "v2"

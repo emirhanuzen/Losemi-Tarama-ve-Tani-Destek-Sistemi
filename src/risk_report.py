@@ -37,6 +37,8 @@ from src.config import (
     LOW_CONFIDENCE_MIN_CELLS,
     ACTIVE_EVAL_SUFFIX,
     ACTIVE_MODEL_FILE,
+    ANALYSIS_MODELS,
+    DEFAULT_ANALYSIS_MODEL,
     MODELS_DIR,
     REPORT_DISCLAIMER,
     REPORT_MAX_CELL_ROWS,
@@ -189,24 +191,47 @@ def compute_risk(cells: pd.DataFrame, method: str = SEGMENTATION_METHOD, fallbac
 # Model bilgisi (raporda gösterilir)
 # ---------------------------------------------------------------------------
 
-def model_summary() -> dict:
+def model_identity(result: dict) -> dict:
     """
-    Kayıtlı modelin adını ve kilitli test seti metriklerini okur (PDF'teki model bilgisi için).
+    Pipeline sonucundaki kullanılan model bilgisini döndürür; eski sonuçlarda (model alanı yoksa) varsayılan modeli.
 
-    Kaynaklar etkin modele göre seçilir (config.ACTIVE_MODEL_FILE: ayrım sürümü + kalibrasyon):
-    models/<ACTIVE_MODEL_FILE>.json, outputs/evaluation/test_metrikleri<ACTIVE_EVAL_SUFFIX>.csv ve
-    outputs/risk/risk_esikleri<RISK_RESULT_SUFFIX>.json (Adım 6 eşik seçimi). Dosya yoksa ilgili alan boş kalır.
+    Parametreler:
+        result: run_pipeline çıktısı.
+
+    Döndürür:
+        {anahtar, dosya, ad, aciklama, varsayilan} içeren sözlük (pipeline.model_info biçimi).
+    """
+    if result.get("model"):
+        return result["model"]
+    spec = ANALYSIS_MODELS[DEFAULT_ANALYSIS_MODEL]
+    return {"anahtar": DEFAULT_ANALYSIS_MODEL, "dosya": spec["dosya"], "ad": spec["ad"], "aciklama": spec["aciklama"],
+            "varsayilan": spec["dosya"] == ACTIVE_MODEL_FILE}
+
+
+def model_summary(model_file: str = ACTIVE_MODEL_FILE) -> dict:
+    """
+    Kayıtlı modelin adını ve (varsayılan model için) kilitli test seti metriklerini okur (PDF'teki model bilgisi).
+
+    Meta veri models/<model_file>.json'dan okunur. Kilitli test metrikleri
+    (outputs/evaluation/test_metrikleri<ACTIVE_EVAL_SUFFIX>.csv) ve Adım 6 eşik seçimi
+    (outputs/risk/risk_esikleri<RISK_RESULT_SUFFIX>.json) yalnızca varsayılan modele (ACTIVE_MODEL_FILE) aittir; başka
+    bir model için bu alanlar boş kalır (v4'ün kilitli Kaggle testi bu modelin değil). Dosya yoksa alan boş kalır.
+
+    Parametreler:
+        model_file: Model dosya adı (uzantısız).
 
     Döndürür:
         {model, oznitelik_sayisi, segmentasyon, test: {düzey: metrikler}, esik: {...}} sözlüğü.
     """
     out = {"model": "-", "oznitelik_sayisi": 0, "segmentasyon": SEGMENTATION_METHOD, "test": {}, "esik": {}}
-    meta_path = MODELS_DIR / f"{ACTIVE_MODEL_FILE}.json"
+    meta_path = MODELS_DIR / f"{model_file}.json"
     if meta_path.exists():
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         out["model"] = MODEL_TITLES.get(meta.get("model"), meta.get("model", "-"))
         out["oznitelik_sayisi"] = len(meta.get("oznitelikler", []))
         out["segmentasyon"] = meta.get("segmentasyon", SEGMENTATION_METHOD)
+    if model_file != ACTIVE_MODEL_FILE:
+        return out
     test_path = STAGE_OUTPUT_DIRS["evaluation"] / f"test_metrikleri{ACTIVE_EVAL_SUFFIX}.csv"
     if test_path.exists():
         table = pd.read_csv(test_path).set_index("duzey")
@@ -430,12 +455,27 @@ def cell_table(cells: pd.DataFrame, styles: dict) -> list:
     return out
 
 
+def model_paragraph(identity: dict, styles: dict) -> Paragraph:
+    """
+    Raporda kullanılan sınıflandırıcıyı (ad, dosya, açıklama) belirten paragrafı oluşturur.
+
+    Parametreler:
+        identity: model_identity çıktısı.
+        styles: report_styles çıktısı.
+
+    Döndürür:
+        platypus Paragraph.
+    """
+    return Paragraph(f"<b>Kullanılan model:</b> {identity['ad']} ({identity['dosya']}). {identity['aciklama']}",
+                     styles["metin"])
+
+
 def pipeline_summary(result: dict, model: dict, styles: dict) -> list:
     """
     Pipeline ve model bilgisi bölümünü oluşturur.
 
     Parametreler:
-        result: run_pipeline çıktısı (segmentasyon bilgisi için).
+        result: run_pipeline çıktısı (segmentasyon, kullanılan model ve eşikler için).
         model: model_summary çıktısı.
         styles: report_styles çıktısı.
 
@@ -443,19 +483,33 @@ def pipeline_summary(result: dict, model: dict, styles: dict) -> list:
         platypus akış elemanları listesi.
     """
     seg = result["segmentasyon"]
+    identity = model_identity(result)
     used = METHOD_NAMES[seg["yontem"]] + (" (K-means hücre bulamadı, geri dönüş)" if seg["geri_donus"] else "")
+    n_feat = model["oznitelik_sayisi"] or 58
+    groups = "şekil, Lab/HSV renk, GLCM doku" + (", 15 biyolojik (nükleol, granülerlik, kromatin, kenar)"
+                                                  if n_feat > 58 else "")
+    threshold_source = ("geliştirme setinden seçildi" if identity["varsayilan"]
+                        else "modelin eğitim verisinden (katlar dışı skorlar) seçildi")
     steps = [
         "Ön işleme: 256×256 kenar doldurmalı boyutlandırma → dolgu maskesi → arka plan tabanlı renk "
         "normalizasyonu (Reinhard) → Lab b* kanalı (ters) → 5×5 medyan → CLAHE (clip 1,0; 64 px karo).",
         f"Segmentasyon: {used}. Tahmini eritrosit çapı {fmt_num(seg['eritrosit_capi'], 1)} px "
         f"({'görüntüden' if seg['eritrosit_tahmini_guvenilir'] else 'görüntü tipi yedeği'}, tip: "
         f"{'yayma' if seg['tip'] == 'yayma' else 'yakın çekim'}); boyut parametreleri bu çapa oranlı.",
-        f"Öznitelik çıkarma: {model['oznitelik_sayisi'] or 58} öznitelik (şekil, Lab/HSV renk, GLCM doku), "
-        "eritrosit çapı 10 px referans ölçeğinde.",
-        f"Sınıflandırma: {model['model']}, hücre başına ALL / AML / Healthy olasılıkları.",
-        "Risk skoru: anormal (ALL + AML) hücre sayısı / toplam hücre; seviye eşikleri geliştirme setinden seçildi.",
+        f"Öznitelik çıkarma: {n_feat} öznitelik ({groups}), eritrosit çapı 10 px referans ölçeğinde.",
+        f"Sınıflandırma: {model['model']}, model {identity['ad']} ({identity['dosya']}); hücre başına "
+        "ALL / AML / Healthy olasılıkları.",
+        f"Risk skoru: anormal (ALL + AML) hücre sayısı / toplam hücre; seviye eşikleri {threshold_source}.",
     ]
-    out = [Paragraph(f"• {s}", styles["metin"]) for s in steps]
+    out = [model_paragraph(identity, styles), Spacer(1, 4)]
+    out += [Paragraph(f"• {s}", styles["metin"]) for s in steps]
+    if not identity["varsayilan"]:
+        low, high = result["risk"]["esikler"]
+        out.append(Spacer(1, 4))
+        out.append(Paragraph(
+            f"<b>Risk eşikleri (bu model):</b> Düşük/Orta {fmt_num(low, 2)}, Orta/Yüksek {fmt_num(high, 2)}. Bu model "
+            "araştırma amaçlıdır; varsayılan modelin kilitli test sonuçları bu model için geçerli değildir "
+            "(değerlendirmesi: docs/sunum_notlari.md, Adım 10).", styles["metin"]))
     test = model["test"]
     if test:
         cell, img = test.get("hucre", {}), test.get("goruntu", {})
@@ -517,7 +571,8 @@ def generate_pdf_report(result: dict, output_path: str | Path | None = None) -> 
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     risk = result["risk"]
-    model = model_summary()
+    identity = model_identity(result)
+    model = model_summary(identity["dosya"])
 
     img_w = 8.6  # cm; iki görsel + aralık A4'ün 18 cm'lik yazı alanına sığar
     images = Table([[rgb_to_flowable(result["gorsel_orijinal"], img_w), rgb_to_flowable(result["gorsel_kontur"], img_w)],
@@ -528,8 +583,8 @@ def generate_pdf_report(result: dict, output_path: str | Path | None = None) -> 
 
     story = [
         Paragraph("Lösemi Tarama ve Tanı Destek Raporu", styles["baslik"]),
-        Paragraph(f"Tarih: {datetime.now().strftime('%d.%m.%Y %H:%M')} &nbsp;&nbsp;|&nbsp;&nbsp; Görüntü: {name}",
-                  styles["kucuk"]),
+        Paragraph(f"Tarih: {datetime.now().strftime('%d.%m.%Y %H:%M')} &nbsp;&nbsp;|&nbsp;&nbsp; Görüntü: {name}"
+                  f" &nbsp;&nbsp;|&nbsp;&nbsp; Model: {identity['ad']}", styles["kucuk"]),
         Spacer(1, 6),
         Paragraph(REPORT_DISCLAIMER, styles["uyari"]),
         Spacer(1, 8),
@@ -543,6 +598,7 @@ def generate_pdf_report(result: dict, output_path: str | Path | None = None) -> 
     ]
     doc = SimpleDocTemplate(str(output_path), pagesize=A4, leftMargin=1.5 * cm, rightMargin=1.5 * cm,
                             topMargin=1.4 * cm, bottomMargin=1.6 * cm, title="Lösemi Tarama Raporu",
-                            author="Lösemi Tarama ve Tanı Destek Sistemi", subject=name)
+                            author="Lösemi Tarama ve Tanı Destek Sistemi", subject=name,
+                            keywords=f"model: {identity['dosya']}")
     doc.build(story, onFirstPage=page_footer, onLaterPages=page_footer)
     return output_path

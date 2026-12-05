@@ -1,0 +1,8 @@
+madde,tanim
+ölçü,"LA-CV blast ALL/AML dengeli doğruluğu: LA TRAIN, hasta gruplu 5 kat (Adım 10 la_cv_katlari.csv), tüm katların katlar dışı tahminleri birleştirilerek (lenfoblast→ALL, miyeloblast→AML)"
+seçim,"adaylar (a, b, c_mi, c_l1, d, e) × (HGB, SVM, LR) içinde bu ölçüsü en yüksek olan"
+eşitlik,fark < 0.001 ise girdi sayısı az olan; o da eşitse LR < SVM < HGB (daha basit)
+aday dışı,uzmanın gerçek 7 etiketi (üst sınır); test zamanında yok
+LA TEST,seçimde kullanılmaz; seçilen yalnızca bir kez değerlendirilir (Adım 10'da v4 için bir kez kullanıldı)
+belirgin kazanç (v5),"LA-CV ≥ referans (a, en iyi sınıflandırıcı) + 0.1 VE LA TEST %95 GA alt sınırı > v4'ün LA TEST blast dengeli doğruluğu (0.613); değilse v5 kaydedilmez"
+kayıt zamanı,2026-12-05 18:51:28

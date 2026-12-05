@@ -365,6 +365,80 @@ Kaggle kilitli test.*
 
 ![LOSO sonuçları](outputs/multicenter/loso_sonuclari.png)
 
+### LeukemiaAttri ile laboratuvardan bağımsız ALL/AML ayrımı
+
+LeukemiaAttri'de (MICCAI 2024; H_100X_C1, 47 hasta) lenfoblast, miyeloblast ve normal lökositler **aynı
+laboratuvardan** geliyor; yani sınıf ile laboratuvar birbirinden ayrılıyor.
+- Hücreler uzman kutularından kırpıldı ve çekirdek kutunun içinde K-means ile ayrıldı.
+- Etiketler: ALL hastalarındaki lenfoblast → ALL, AML/APML hastalarındaki miyeloblast → AML, olgun lökositler →
+  Healthy. `grup_id` = hasta.
+- LA TEST (13 hasta) kilitlendi ve en sonda bir kez kullanıldı. Seçim kuralı deneylerden önce yazıldı.
+
+| Yapılandırma | LOSO A: ALL-IDB ALL→ALL | LOSO B: Münih dengeli doğ. | LA-CV: blast ALL/AML dengeli doğ. | Kaggle görüntü F1 |
+|---|---:|---:|---:|---:|
+| Mevcut model (v2_kalibre) | 0.027 | 0.320 | 0.511 | 0.967 |
+| **(a) Çok merkezli + LA (seçilen)** | **0.080** | **0.556** | 0.530 | 0.967 |
+| (b) + kaynak × sınıf ve Healthy alt tip dengesi | 0.080 | 0.546 | 0.526 | 0.970 |
+| (c) renksiz (Kaggle kısıtını ihlal ediyor) | 0.067 | 0.620 | 0.584 | 0.774 |
+| (d) CORAL hizalaması | 0.067 | 0.413 | 0.515 | 0.945 |
+| (e) + morfolojik öznitelik tahmini | 0.053 | 0.487 | 0.545 | 0.964 |
+
+| LA TEST (hücre düzeyi; hasta bootstrap %95 GA) | v2_kalibre | v4 |
+|---|---:|---:|
+| Blast ALL/AML dengeli doğruluk | 0.514 | 0.613 [0.510-0.704] |
+| Makro F1 | 0.135 | 0.652 [0.578-0.706] |
+| Healthy→Healthy | 0.001 | 0.887 [0.865-0.910] |
+| Hasta: baskın tip doğru | 5/9 | 7/9 [5/9-9/9] |
+
+- **Görülmemiş laboratuvarda ALL ayrımı yine yok:** ALL-IDB'de ALL→ALL en iyi 0.08. Kazanç Healthy tarafında: Münih
+  nötrofilleri 0.00 → 0.78, dengeli doğruluk 0.32 → 0.56.
+- **Darboğaz ölçüm:** yalnızca LA ile eğitimde bile 73 öznitelik blast tipini şans düzeyinde ayırıyor (0.51). Uzmanın 7
+  morfolojik etiketiyle 0.995. Nükleol ve sitoplazma bazofilisi referans çözünürlükte ölçülemiyor.
+- **Laboratuvar kısayolu sürüyor:** aynı sınıf içinde kaynak AUC'si 0.99-1.00. Etiketsiz z-skor ve CORAL hizalaması
+  bunu kırmıyor; renksiz kümede 0.92.
+- LA TEST'te v4'ün kazancı büyük, ama **laboratuvar eğitimde görüldü, yalnızca hastalar görülmedi.**
+- Son model `losemi_siniflandirici_v4_kalibre` kaydedildi (T = 1.92, risk eşikleri 0.071 / 0.511). **Varsayılan
+  yapılmadı.**
+- Lisans belirsiz olduğu için LeukemiaAttri görüntüsü içeren hiçbir dosya repoda yok. Ayrıntılar:
+  `docs/sunum_notlari.md` (Adım 10) ve `outputs/leukemiaattri/`.
+
+![Yapılandırma sonuçları](outputs/leukemiaattri/yapilandirma_sonuclari.png)
+
+### ALL/AML blast ayrımı: yüksek çözünürlük ve iki aşamalı morfolojik model
+
+LeukemiaAttri blastları doğal çözünürlükte (eritrosit ~30 px) ölçüldü:
+- Çekirdek ve hücre maskesi çıkarıldı.
+- 114 öznitelik hesaplandı: N/C, nükleol (top-hat), sitoplazma bazofilisi, çok ölçekli kromatin dokusu (GLCM, LBP,
+  Gabor), granül/vakuol, çekirdek girintileri.
+
+Değerlendirme LA TRAIN içinde hasta gruplu 5 katla yapıldı. Ölçü blast ALL/AML dengeli doğruluğu. Seçim kuralı
+deneylerden önce yazıldı.
+
+| Yapılandırma (en iyi sınıflandırıcı) | LA-CV dengeli doğ. |
+|---|---:|
+| (a) Adım 10 öznitelikleri, referans ölçek (SVM) | 0.543 |
+| (b) Yüksek çözünürlüklü öznitelikler (SVM / LR) | 0.580 |
+| (c) (b) + karşılıklı bilgi seçimi (LR) | 0.606 |
+| **(d) İki aşama: 7 morfolojik etiket tahmini → tip (LR, seçilen)** | **0.643** |
+| (e) (d) + (b) (LR) | 0.570 |
+| Üst sınır: uzmanın gerçek etiketleri | 0.995 |
+
+- **LA TEST (bir kez; LA TEST Adım 10'da v4 için de kullanılmıştı):**
+  - Dengeli doğruluk **0.650 [0.476–0.771]**; v4'te 0.613 [0.510–0.704].
+  - Hasta düzeyinde baskın tip 6/9.
+  - Laboratuvar eğitimde görüldü, hastalar görülmedi.
+- **Ayrımı taşıyanlar:**
+  - Sitoplazma miktarı (bol → AML), hücre ve çekirdek boyutu (AML büyük), çekirdek yuvarlaklığı (ALL), sitoplazma
+    dokusu.
+  - N/C tek başına zayıf (AUC 0.54). Bu, literatürden (Bigorra, Alférez ve ark.) farklı.
+- **Başka laboratuvarda model AML'ye kayıyor:** ALL-IDB2 lenfoblastlarının yalnızca %23'ü ALL, Münih miyeloblastlarının
+  %92'si AML tipleniyor.
+- **v5 kaydedilmedi:** Ön kayıtlı "belirgin kazanç" koşulu sağlanmadı (CV +0.10 ve TEST GA alt sınırı > v4).
+  Varsayılan model ve arayüz değişmedi.
+- Ayrıntılar: `docs/sunum_notlari.md` (Adım 11) ve `outputs/blast_tipi/`.
+
+![Blast tipi deneyleri](outputs/blast_tipi/deney_sonuclari.png)
+
 ## Kısıtlar ve ileride yapılacaklar
 
 **Kısıtlar**
@@ -377,7 +451,12 @@ Kaggle kilitli test.*
 - **Dış veriye genellenmiyor.** [Dış doğrulamada](#dış-doğrulama) ALL-IDB'de özgüllük 0.43, Münih'te dengeli
   doğruluk şans düzeyinde. Kaggle'da AML ayrı bir çekim kaynağından geliyor ve model bu kaynak imzasını öğreniyor.
   Kilitli test sonuçları yalnızca Kaggle'a benzer görüntüler için geçerli. Üç laboratuvarla çok merkezli eğitim de görülmemiş laboratuvara
-  genellenmedi ([LOSO](#çok-merkezli-eğitim-ve-laboratuvar-dışarıda-bırakma)).
+  genellenmedi ([LOSO](#çok-merkezli-eğitim-ve-laboratuvar-dışarıda-bırakma)). Sınıfı laboratuvardan ayıran
+  LeukemiaAttri eklense de ALL/AML ayrımı görülmemiş laboratuvara genellenmedi
+  ([LeukemiaAttri](#leukemiaattri-ile-laboratuvardan-bağımsız-allaml-ayrımı)).
+- **ALL/AML blast ayrımı sınırlı.** Aynı laboratuvar içinde, yüksek çözünürlüklü ve iki aşamalı morfolojik modelle bile
+  dengeli doğruluk ~0.65 ve güven aralığı şansa iniyor. Başka laboratuvarda model AML'ye kayıyor
+  ([blast ayrımı](#allaml-blast-ayrımı-yüksek-çözünürlük-ve-iki-aşamalı-morfolojik-model)).
 - **Kalan sızıntı ölçülemez.** "Kaynağı bilinmiyor" ALL-IDB'de bulunamadı demektir. Kaynak tespitinin ve kopya
   tespitinin kaçırdığı türevler hâlâ farklı gruplarda olabilir.
 - **Görüntü tipi dağılımı.** Normal sınıfta yakın çekim yok, AML'de çok az (test setinde 1 görüntü). Yakın çekimlerde
@@ -456,6 +535,17 @@ python -m src.multicenter loso && python -m src.multicenter ozet   # katlar A, A
 python -m src.multicenter laboratuvar  # laboratuvar kısayolu testi
 python -m src.multicenter son_model    # v3 (models/losemi_siniflandirici_v3_kalibre; varsayılan DEĞİL)
 python -m src.multicenter gorseller
+# LeukemiaAttri (outputs/leukemiaattri/; veri ayrıca indirilir, LOSEMI_LEUKEMIAATTRI_DIR; kural deneylerden ÖNCE)
+python -m src.leukemiaattri cap && python -m src.leukemiaattri hucre && python -m src.leukemiaattri kontrol
+python -m src.leukemiaattri baslangic && python -m src.leukemiaattri kural   # kilitli başlangıç testi, seçim kuralı
+python -m src.leukemiaattri deney hepsi && python -m src.leukemiaattri ozet  # yapılandırmalar × LOSO A/B, LA-CV, Kaggle
+python -m src.leukemiaattri laboratuvar && python -m src.leukemiaattri tani
+python -m src.leukemiaattri son && python -m src.leukemiaattri gorseller     # LA TEST bir kez, v4 (varsayılan DEĞİL)
+# Blast tipi (ALL/AML) ayrımı (outputs/blast_tipi/; LeukemiaAttri gerekir; kural deneylerden ÖNCE)
+python -m src.blast_type hucre && python -m src.blast_type kontrol   # doğal çözünürlükte maskeler ve öznitelikler
+python -m src.blast_type kural && python -m src.blast_type deney     # ön kayıtlı kural, LA-CV deneyleri (~83 dk)
+python -m src.blast_type onem && python -m src.blast_type son        # öznitelik önemi; LA TEST bir kez, dış tipleme
+python -m src.blast_type gorseller
 ```
 
 ### Arayüz
@@ -473,10 +563,15 @@ streamlit run app/streamlit_app.py
 
 Ardından Windows'taki tarayıcıda **http://localhost:8501** açılır. Durdurmak için terminalde `Ctrl+C`.
 
+Analiz sayfasında sınıflandırıcı seçilebilir. **v2 varsayılandır** ve kilitli test seti olan tek modeldir. **v4**
+bir araştırma modelidir: dört veri kaynağıyla eğitildi, farklı laboratuvarlarda sağlıklı hücreleri daha iyi tanıyor,
+ancak görülmemiş laboratuvarlarda ALL/AML ayrımı sınırlı. v4 kendi risk eşiklerini kullanır (0.07 / 0.51). PDF
+raporda kullanılan model yazar. Komut satırında: `python -m src.pipeline --goruntu <yol> --model v4 --pdf`.
+
 | Sayfa | İçerik |
 |---|---|
-| **Analiz** | Görüntü yükleme (JPG, PNG, TIF) veya 7 hazır örnekten seçim; ön işleme, segmentasyon (üç yöntemin karşılaştırması dahil), hücre ızgarası (seçilen hücrenin öznitelikleri ve sınıf olasılıkları), sonuç ve PDF rapor indirme |
-| **Model Performansı** | Model karşılaştırması, kilitli test, risk seviyesi, ablasyon, öğrenme eğrisi, kalibrasyon ve sızıntı düzeltmesi |
+| **Analiz** | Sınıflandırıcı seçimi (varsayılan v2; v4 araştırma modeli, açıklamasıyla); görüntü yükleme (JPG, PNG, TIF) veya 7 hazır örnekten seçim; ön işleme, segmentasyon (üç yöntemin karşılaştırması dahil), hücre ızgarası (seçilen hücrenin öznitelikleri ve sınıf olasılıkları), sonuç ve PDF rapor indirme |
+| **Model Performansı** | Model karşılaştırması, kilitli test, risk seviyesi, ablasyon, öğrenme eğrisi, kalibrasyon, sızıntı düzeltmesi, dış doğrulama, LOSO ve LeukemiaAttri |
 | **Yöntem** | Akış şeması ve ön işleme, segmentasyon ve öznitelik aşamalarının karşılaştırma figürleri |
 | **Hakkında** | Proje özeti, veri kaynakları, kısıtlar ve kaynakça |
 
@@ -525,6 +620,9 @@ Ardından Windows'taki tarayıcıda **http://localhost:8501** açılır. Durdurm
 │   ├── external_validation.py   Dış doğrulama: ALL-IDB, Münih ayrımı ve teşhis
 │   ├── domain_shift.py          Alan kayması düzeltme denemeleri
 │   ├── multicenter.py           Çok merkezli eğitim, LOSO, laboratuvar kısayolu testi, v3
+│   ├── leukemiaattri.py         LeukemiaAttri hücreleri, yapılandırma deneyleri, LA TEST, v4
+│   ├── blast_features.py        Doğal çözünürlükte çekirdek/hücre maskesi, N/C, nükleol, bazofili, kromatin dokusu
+│   ├── blast_type.py            ALL/AML blast tipi deneyleri, iki aşamalı morfolojik model, LA TEST
 │   ├── risk_report.py           Risk skoru, risk seviyesi, güven bayrağı ve PDF rapor
 │   ├── risk_analysis.py         Risk eşiklerinin seçimi, örnek raporlar, pipeline tutarlılık kontrolü
 │   └── pipeline.py              Uçtan uca pipeline (tek görüntü → risk ve PDF)
@@ -558,3 +656,5 @@ Her adımın ayrıntılı gerekçeleri, ara sonuçları ve tüm tabloları [docs
 18. M. Macenko ve ark., "A Method for Normalizing Histology Slides for Quantitative Analysis," *Proc. IEEE International Symposium on Biomedical Imaging (ISBI)*, pp. 1107–1110, 2009.
 19. A. Rehman, T. Meraj, A. M. Minhas, A. Imran, M. Ali, W. Sultani, "A Large-scale Multi Domain Leukemia Dataset for the White Blood Cells Detection with Morphological Attributes for Explainability (LeukemiaAttri)," *Medical Image Computing and Computer Assisted Intervention (MICCAI)*, 2024; ayrıca arXiv:2504.02602 (veri seti: ITU Lahore, Chughtai Lab; H_100X_C1 alt kümesi kullanıldı; lisansı belirtilmemiş, görüntüler repoya eklenmedi).
 20. B. Sun, J. Feng, K. Saenko, "Return of Frustratingly Easy Domain Adaptation," *Proc. AAAI Conference on Artificial Intelligence*, pp. 2058–2065, 2016 (CORAL).
+21. L. Bigorra, A. Merino, S. Alférez, J. Rodellar, "Feature Analysis and Automatic Identification of Leukemic Lineage Blast Cells and Reactive Lymphoid Cells from Peripheral Blood Cell Images," *Journal of Clinical Laboratory Analysis*, vol. 31, no. 2, e22024, 2017, doi:10.1002/jcla.22024.
+22. T. Ojala, M. Pietikäinen, T. Mäenpää, "Multiresolution Gray-Scale and Rotation Invariant Texture Classification with Local Binary Patterns," *IEEE Transactions on Pattern Analysis and Machine Intelligence*, vol. 24, no. 7, pp. 971–987, 2002.

@@ -20,9 +20,13 @@ import numpy as np
 import pandas as pd
 
 from src.config import (
+    ACTIVE_MODEL_FILE,
+    ANALYSIS_MODELS,
     CLASS_NAMES,
+    DEFAULT_ANALYSIS_MODEL,
     IMAGE_SIZE,
     REPORT_IMAGE_MAX_SIDE,
+    RISK_THRESHOLDS,
     SEGMENTATION_FALLBACK_METHOD,
     SEGMENTATION_METHOD,
 )
@@ -34,18 +38,73 @@ from src.segmentation import METHODS, extract_cells, image_rbc_diameter
 from src.utils import load_image
 
 PROBA_COLUMNS = [f"p_{c}" for c in CLASS_NAMES]
+BIO_PREFIXES = ("sekil_bio_", "doku_bio_")   # Adım 9 biyolojik öznitelikleri (v4 kullanır, v2 kullanmaz)
 
 
-@lru_cache(maxsize=1)
-def get_model():
+@lru_cache(maxsize=4)
+def get_model(name: str = ACTIVE_MODEL_FILE):
     """
-    Kayıtlı sınıflandırıcıyı bir kez yükler ve önbellekte tutar (arayüzde her görüntüde yeniden yüklenmesin).
+    Kayıtlı bir sınıflandırıcıyı bir kez yükler ve önbellekte tutar (arayüzde her görüntüde yeniden yüklenmesin).
+
+    v4 (src.leukemiaattri.LabAdaptedModel) pickle'dan yüklenirken modülü kendiliğinden içe aktarılır.
+
+    Parametreler:
+        name: Model dosya adı (uzantısız); varsayılan etkin model (v2_kalibre).
 
     Döndürür:
         (model, meta veri sözlüğü).
     """
     from src.classifier import load_model  # sklearn yalnızca tahmin gerektiğinde yüklenir
-    return load_model()
+    return load_model(name)
+
+
+def model_info(model_key: str = DEFAULT_ANALYSIS_MODEL) -> dict:
+    """
+    Seçilen analiz modelinin kimlik bilgisini, risk eşiklerini ve öznitelik sayısını toplar.
+
+    Varsayılan model (ACTIVE_MODEL_FILE) config.RISK_THRESHOLDS'u kullanır (Adım 6 seçimi). Diğer modeller kendi
+    eşiklerini meta verilerindeki "risk_esikleri"nden alır (ör. v4: dört kaynağın katlar dışı skorlarından seçildi);
+    v2 eşikleri v4'ün olasılık ölçeğine uymaz.
+
+    Parametreler:
+        model_key: config.ANALYSIS_MODELS anahtarı ("v2", "v4").
+
+    Döndürür:
+        {anahtar, dosya, ad, aciklama, varsayilan, esikler, oznitelik_sayisi, biyolojik} sözlüğü.
+
+    Hata:
+        KeyError: Bilinmeyen model anahtarı.
+    """
+    spec = ANALYSIS_MODELS[model_key]
+    _, meta = get_model(spec["dosya"])
+    default = spec["dosya"] == ACTIVE_MODEL_FILE
+    thresholds = tuple(RISK_THRESHOLDS) if default else tuple(meta["risk_esikleri"])
+    columns = meta["oznitelikler"]
+    return {"anahtar": model_key, "dosya": spec["dosya"], "ad": spec["ad"], "aciklama": spec["aciklama"],
+            "varsayilan": default, "esikler": thresholds, "oznitelik_sayisi": len(columns),
+            "biyolojik": any(c.startswith(BIO_PREFIXES) for c in columns)}
+
+
+def cell_features(cell: dict, diameter: float, with_bio: bool) -> dict:
+    """
+    Bir hücre kırpımının öznitelik satırını çıkarır (58 öznitelik; istenirse 15 biyolojik öznitelik de).
+
+    Eğitimdeki ile aynı fonksiyonlar ve girdiler kullanılır (multicenter / leukemiaattri: kırpım, kodlu maske,
+    eritrosit çapı).
+
+    Parametreler:
+        cell: extract_cells çıktısının bir elemanı ("kirpim", "maske").
+        diameter: Eritrosit çapı (px).
+        with_bio: True ise bio_features da eklenir.
+
+    Döndürür:
+        Öznitelik sözlüğü.
+    """
+    row = crop_features(cell["kirpim"], cell["maske"], diameter)
+    if with_bio:
+        from src.bio_features import bio_features
+        row.update(bio_features(cell["kirpim"], cell["maske"], diameter))
+    return row
 
 
 # ---------------------------------------------------------------------------
@@ -223,18 +282,19 @@ def label_position(disp: np.ndarray, text: tuple[int, int, int], pad: int, thick
 # Uçtan uca
 # ---------------------------------------------------------------------------
 
-def predict_cells(features: pd.DataFrame) -> np.ndarray:
+def predict_cells(features: pd.DataFrame, model_file: str = ACTIVE_MODEL_FILE) -> np.ndarray:
     """
     Kayıtlı modelle hücre olasılıklarını hesaplar.
 
     Parametreler:
         features: Öznitelik tablosu (modelin öznitelik sütunlarını içeren).
+        model_file: Model dosya adı (uzantısız).
 
     Döndürür:
         (hücre sayısı, 3) olasılık dizisi; sütun sırası CLASS_NAMES.
     """
     from src.classifier import reorder_proba
-    model, meta = get_model()
+    model, meta = get_model(model_file)
     if features.empty:
         return np.zeros((0, len(CLASS_NAMES)))
     X = features[meta["oznitelikler"]].to_numpy(np.float64)
@@ -242,7 +302,8 @@ def predict_cells(features: pd.DataFrame) -> np.ndarray:
 
 
 def run_pipeline(image: str | Path | np.ndarray, image_name: str | None = None,
-                 image_type: str | None = None, progress: Callable[[str, float], None] | None = None) -> dict:
+                 image_type: str | None = None, progress: Callable[[str, float], None] | None = None,
+                 model_key: str = DEFAULT_ANALYSIS_MODEL) -> dict:
     """
     Tek bir kan yayması görüntüsünde tüm aşamaları çalıştırır ve ara çıktıları döndürür.
 
@@ -252,6 +313,8 @@ def run_pipeline(image: str | Path | np.ndarray, image_name: str | None = None,
         image_type: Biliniyorsa "yayma"/"yakin_cekim"; None ise görüntüden tahmin edilir.
         progress: Verilirse her aşamanın başında (aşama adı, tamamlanan oran 0-1) ile çağrılır (arayüzdeki
             ilerleme çubuğu için). Hesaplamayı etkilemez.
+        model_key: Sınıflandırıcı (config.ANALYSIS_MODELS anahtarı); varsayılan "v2". Risk eşikleri de modele
+            göre seçilir (model_info).
 
     Döndürür:
         {
@@ -265,8 +328,10 @@ def run_pipeline(image: str | Path | np.ndarray, image_name: str | None = None,
           "hucreler": hücre tablosu (hucre_no, sinif, p_ALL, p_AML, p_Healthy, kenara_degiyor, alan, kutu_*),
           "risk": compute_risk çıktısı,
           "gorsel_orijinal", "gorsel_kontur": rapor/arayüz için gösterim görüntüleri,
+          "model": model_info çıktısı (kullanılan sınıflandırıcı ve eşikleri),
         }
     """
+    info = model_info(model_key)
     if isinstance(image, (str, Path)):
         image_name = image_name or Path(image).name
         image = load_image(image)
@@ -281,9 +346,9 @@ def run_pipeline(image: str | Path | np.ndarray, image_name: str | None = None,
     # Eğitim tablosunda çap 2 ondalığa yuvarlanarak saklandı (cells_index.csv); aynı değerle hesapla
     diameter = round(seg["eritrosit_capi"], 2)
     report("Öznitelik çıkarma", 0.45)
-    features = pd.DataFrame([crop_features(c["kirpim"], c["maske"], diameter) for c in cells])
+    features = pd.DataFrame([cell_features(c, diameter, info["biyolojik"]) for c in cells])
     report("Sınıflandırma", 0.75)
-    proba = predict_cells(features)
+    proba = predict_cells(features, info["dosya"])
     classes = list(np.asarray(CLASS_NAMES)[proba.argmax(axis=1)]) if len(proba) else []
     table = pd.DataFrame({
         "hucre_no": np.arange(1, len(cells) + 1),
@@ -295,13 +360,13 @@ def run_pipeline(image: str | Path | np.ndarray, image_name: str | None = None,
     })
     report("Risk skoru ve görselleştirme", 0.85)
     contours = cell_contours(seg["etiketler"], cells)
-    risk = compute_risk(table, seg["yontem"], seg["geri_donus"])
+    risk = compute_risk(table, seg["yontem"], seg["geri_donus"], info["esikler"])
     original, overlay = draw_cells(image, contours, classes)
     report("Tamamlandı", 1.0)
     return {
         "goruntu_adi": image_name, "on_isleme": steps, "segmentasyon": seg, "konturlar": contours,
         "kirpimlar": [c["kirpim"] for c in cells], "oznitelikler": features, "hucreler": table, "risk": risk,
-        "gorsel_orijinal": original, "gorsel_kontur": overlay,
+        "gorsel_orijinal": original, "gorsel_kontur": overlay, "model": info,
     }
 
 
@@ -315,6 +380,7 @@ def print_result(result: dict) -> None:
     r, seg = result["risk"], result["segmentasyon"]
     c = r["hucre_sayilari"]
     print(f"Görüntü: {result['goruntu_adi']}")
+    print(f"Model: {result['model']['ad']} ({result['model']['dosya']})")
     print(f"Segmentasyon: {seg['yontem']}" + (" (geri dönüş: K-means hücre bulamadı)" if seg["geri_donus"] else "")
           + f", eritrosit çapı {seg['eritrosit_capi']:.1f} px, tip {seg['tip']}")
     print(f"Hücre: {r['toplam_hucre']} (ALL {c['ALL']}, AML {c['AML']}, Healthy {c['Healthy']})")
@@ -324,13 +390,15 @@ def print_result(result: dict) -> None:
 
 
 def main() -> None:
-    """Komut satırı: python -m src.pipeline --goruntu <yol> [--pdf] [--cikti <pdf yolu>]."""
+    """Komut satırı: python -m src.pipeline --goruntu <yol> [--model v2|v4] [--pdf] [--cikti <pdf yolu>]."""
     parser = argparse.ArgumentParser(description="Uçtan uca lösemi tarama pipeline'ı")
     parser.add_argument("--goruntu", required=True, help="Kan yayması görüntüsünün yolu")
+    parser.add_argument("--model", default=DEFAULT_ANALYSIS_MODEL, choices=list(ANALYSIS_MODELS),
+                        help="Sınıflandırıcı (varsayılan v2; v4 araştırma modeli)")
     parser.add_argument("--pdf", action="store_true", help="reports/ altına PDF rapor üret")
     parser.add_argument("--cikti", default=None, help="PDF yolu (varsayılan reports/<ad>_rapor.pdf)")
     args = parser.parse_args()
-    result = run_pipeline(args.goruntu)
+    result = run_pipeline(args.goruntu, model_key=args.model)
     print_result(result)
     if args.pdf:
         print(f"PDF rapor: {generate_pdf_report(result, args.cikti)}")

@@ -2318,3 +2318,563 @@ ağırlıklı).
   python -m src.multicenter loso && python -m src.multicenter ozet && python -m src.multicenter laboratuvar
   python -m src.multicenter son_model && python -m src.multicenter gorseller
   ```
+
+## Adım 10 — LeukemiaAttri ile Laboratuvardan Bağımsız ALL/AML Ayrımı
+
+### 10.1 Neden gerekti, ne yapıldı
+
+- Adım 9'un sonucu: üç laboratuvarla eğitilen model, görmediği laboratuvarda ALL'ı AML'den ayıramıyor. Sebep,
+  Kaggle'da ALL ve AML'nin farklı kaynaklardan gelmesi. Model sınıf yerine laboratuvar imzasını öğreniyor.
+- **LeukemiaAttri'de** (Rehman ve ark., MICCAI 2024; arXiv 2504.02602) lenfoblast, miyeloblast ve normal lökositler
+  **aynı laboratuvardan, aynı hastaların yaymalarından** geliyor. Yani sınıf ile laboratuvar birbirinden ayrılıyor.
+- Bu adımın sorusu: **Aynı laboratuvardan gelen ALL ve AML hücreleriyle eğitim, laboratuvardan bağımsız bir ALL/AML
+  ayrımı sağlıyor mu?**
+- Kullanılan alt küme: H_100X_C1. 47 hasta, 2368 görüntü (640×640, 1000×). COCO kutuları ve hücre başına 7
+  morfolojik öznitelik etiketi var.
+- Kod: `src/leukemiaattri.py`, parametreler `src/config.py` ("Adım 10" bloğu). Tablolar ve figürler
+  `outputs/leukemiaattri/` altında; hiçbirinde görüntü yok.
+- **Lisans belirsiz:** LeukemiaAttri görüntüsü içeren hiçbir dosya git'e girmiyor. Hücre tabloları ve maske kontrol
+  figürleri `data/processed/leukemiaattri/` altında (git dışı). Veri yolu `config.LEUKEMIAATTRI_DIR`
+  (`LOSEMI_LEUKEMIAATTRI_DIR` ortam değişkeni ya da Windows/WSL varsayılanı).
+- **Varsayılan model değiştirilmedi** (`losemi_siniflandirici_v2_kalibre`).
+
+### 10.2 Hücre çıkarma ve etiketler
+
+- **Hücreler segmentasyonla değil, uzman kutularından alındı.** Mevcut segmentasyon bu sette mavi boyanan
+  eritrositleri çekirdek sanıyor. Çekirdek kutunun İÇİNDE ayrıldı: K-means (k=3, Adım 2 kuralı), bulunamazsa Otsu.
+  "(1)" ekli kopya dosyalar yok sayıldı.
+- 10.116 kutunun 59'unda (%0.6) çekirdek bulunamadı. 18 kutuda Otsu'ya geri dönüldü (`hucre_cikarma_ozeti.csv`).
+- **Maske kontrolü** (`data/processed/leukemiaattri/kontrol_maskeler.png`, git dışı; 14 hücre tipi × 6 örnek): çekirdek
+  sınırları doğru. Nadir hatalar: komşu hücre parçası ya da bazofilik sitoplazma maskeye karışıyor. Maske içinde
+  ikinci bir k=2 ayrımı denendi ama lenfosit ve blast sınırlarını bozduğu için eklenmedi.
+- **En-boy düzeltmesi:** görüntüler dikeyde ~1.5 kat gerilmiş. Eritrosit kutularının en-boy oranı 1.53, 14 lökosit
+  tipinin hepsinde 1.33-1.53. Yükseklik 1/1.5 ile ölçeklendi. Düzeltilmezse eksantrisite ve eksen oranı laboratuvarı
+  ele verir.
+- **Ölçek:** görüntü başına sağlam eritrosit çapı tahmini yapıldı. Tahmin güvenilir değilse ya da TRAIN medyanından
+  ±%30'dan uzaksa veri seti medyanı kullanıldı. Tüm set aynı büyütmede çekildiği için gerçek çap neredeyse sabit;
+  uzak tahminler, yoğun blast alanlarında maskenin hücre kümelerini yakalamasından kaynaklanan ölçüm hataları.
+- **Etiketler** (`hucre_sayilari.csv`):
+
+| Proje sınıfı | Kural | TRAIN | TEST |
+|---|---|---:|---:|
+| ALL | ALL hastalarındaki lenfoblast | 1510 | 191 |
+| AML | AML ve APML hastalarındaki miyeloblast | 1762 | 237 |
+| Healthy | nötrofil, lenfosit, monosit, eozinofil, bazofil | 1170 | 726 |
+| AML (ek varyant) | monoblast, promonosit, anormal promiyelosit | 788 | 298 |
+| dışarıda | atipik lenfosit, miyelosit, metamiyelosit, "none", CML/CLL blastları | | |
+
+- **Healthy alt tip dengesi:** Healthy hücrelerinin ~%67'si nötrofil, yalnızca ~%17'si lenfosit. Nötrofilin loblu
+  çekirdeği kolay bir ipucu. Lenfoblastın asıl zor karşıtı ise lenfosit. Bu yüzden nötrofillerin toplam ağırlığı
+  lenfosit toplamına indirildi.
+- **Gruplama:** `grup_id` = hasta no. LA'nın kendi train/test ayrımı korundu: TRAIN 34 hasta, TEST 13 hasta
+  (`hasta_sayilari.csv`). TEST'te etiketli blastı olan 9 hasta var: 4 ALL ve 5 AML (1'i APML).
+- **LA TEST kilitlendi:** seçimde hiç kullanılmadı. Her katta kodla doğrulandı.
+- **Öznitelikler:** mevcut 58 öznitelik + Adım 9'un 15 biyolojik özniteliği = 73. Aynı kod, referans ölçek.
+
+### 10.3 Başlangıç dış testi (LA TEST, deneylerden önce kilitlendi)
+
+`dis_test_baslangic.csv` (+ `_karisiklik`, `_hasta`, `_ga`). İki model de LeukemiaAttri'yi hiç görmedi.
+
+| Model | ALL→ALL | AML→AML | Healthy→Healthy | Makro F1 | Blast ALL/AML dengeli doğ. | Hasta blast çoğunluğu doğru |
+|---|---:|---:|---:|---:|---:|---:|
+| v2_kalibre (varsayılan) | 0.031 | 0.996 | 0.001 | 0.135 | 0.514 | 4/9 (ALL 0/4) |
+| v3 (Adım 9) | 0.005 | 0.979 | 0.274 | 0.276 | 0.508 | 4/9 (ALL 0/4) |
+
+- **İki model de neredeyse her hücreye AML diyor.** v2, 726 Healthy hücrenin 715'ini AML tipliyor. Blast ALL/AML
+  ayrımı şans düzeyinde, hiçbir ALL hastası doğru tiplenmiyor.
+
+### 10.4 Yapılandırmalar ve değerlendirme
+
+Yapılandırmaların hepsi LA TRAIN içeriyor:
+
+| Kod | Yapılandırma |
+|---|---|
+| (a) | Kaggle + ALL-IDB + Münih + LA TRAIN, 73 öznitelik, sınıf dengeli |
+| (b) | (a) + kaynak × sınıf ağırlık tavanı ve Healthy alt tip dengesi; ayrıca ek AML varyantı |
+| (c) | (b) renksiz: şekil + doku + biyolojik (45); ayrıca + göreli renk (çekirdek − halka farkı, 49) |
+| (d) | (b) + etiketsiz alan hizalaması: kaynak başına z-skor ya da CORAL (λ = 1) |
+| (e) | (b) + 7 morfolojik öznitelik etiketini tahmin eden ara modeller, tahminleri ek girdi |
+
+- **Hizalama istatistikleri** test kaynağının yalnızca etiketsiz özniteliklerinden hesaplandı.
+- **Değerlendirme katları:**
+  - **LOSO A:** test ALL-IDB güvenli 121 görüntü (75 ALL / 46 Healthy). Eğitimde ALL-IDB ve ALL-IDB kaynaklı Kaggle
+    yok.
+  - **LOSO B:** test Münih TEST. Eğitimde Münih yok.
+  - **LA-CV:** LA TRAIN içinde hasta gruplu 5 kat (`la_cv_katlari.csv`). Ölçü, blastlarda P(ALL) ≥ P(AML)
+    tiplemesinin dengeli doğruluğu.
+  - **Kaggle:** v2 kilitli test, görüntü makro F1.
+- Sabit HGB parametreleri kullanıldı (öğrenme oranı 0.05, 15 yaprak, 300 iterasyon). İlk katın iç CV'sinde ızgara
+  farkları küçüktü; seçim test kaynaklarına bakılmadan yapıldı.
+- **Ön kayıtlı seçim kuralı** (`secim_kurali.csv`, deneylerden önce 2026-11-09 16:07'de yazıldı):
+  - skor = (LOSO A ALL→ALL + LOSO B dengeli doğruluk + LA-CV ALL/AML dengeli doğruluk) / 3,
+  - kısıt: Kaggle görüntü makro F1 ≥ 0.9668 − 0.03.
+
+### 10.5 Sonuçlar
+
+`yapilandirma_sonuclari.csv`, `yapilandirma_sonuclari.png`, `yapilandirma_katlari.csv`
+
+| Yapılandırma | A: ALL→ALL | A: Healthy özg. | B: dengeli doğ. | B: MYO / LYT / NGS | LA-CV blast ALL/AML | LA-CV Healthy | Kaggle görüntü F1 | Skor | Kısıt |
+|---|---:|---:|---:|---|---:|---:|---:|---:|:-:|
+| v2_kalibre (referans) | 0.027 | 0.435 | 0.320 | 0.92 / 0.04 / 0.00 | 0.511 | 0.025 | 0.967 | 0.286 | ✓ |
+| v3 (referans) | 0.067 | 0.283 | 0.333 | 0.91 / 0.09 / 0.00 | 0.511 | 0.229 | 0.961 | 0.304 | ✓ |
+| **(a) çok merkezli** | **0.080** | 0.630 | **0.556** | 0.83 / 0.06 / 0.78 | 0.530 | 0.819 | 0.967 | **0.389** | ✓ |
+| (b) dengeli | 0.080 | 0.543 | 0.546 | 0.86 / 0.04 / 0.74 | 0.526 | 0.780 | 0.970 | 0.384 | ✓ |
+| (b) ek AML | 0.053 | 0.565 | 0.544 | 0.84 / 0.03 / 0.76 | 0.532 | 0.753 | 0.970 | 0.376 | ✓ |
+| (c) renksiz | 0.067 | 0.674 | 0.620 | 0.59 / 0.46 / 0.81 | 0.584 | 0.708 | 0.774 | 0.424 | ✗ |
+| (c) göreli renk | 0.040 | 0.674 | 0.467 | 0.88 / 0.04 / 0.48 | 0.594 | 0.688 | 0.892 | 0.367 | ✗ |
+| (d) z-skor | 0.027 | 0.457 | 0.517 | 0.34 / 0.34 / 0.87 | 0.516 | 0.801 | 0.962 | 0.353 | ✓ |
+| (d) CORAL | 0.067 | 0.652 | 0.413 | 0.46 / 0.18 / 0.60 | 0.515 | 0.805 | 0.945 | 0.332 | ✓ |
+| (e) öznitelik tahmini | 0.053 | 0.543 | 0.487 | 0.71 / 0.06 / 0.69 | 0.545 | 0.774 | 0.964 | 0.362 | ✓ |
+
+*v2 ve v3 LA'yı görmediği için LA-CV sütunları onların LA TRAIN'deki doğrudan sonucudur.*
+
+- **Kurala göre seçilen: (a).** En yüksek skor (c) renksizde (0.424), ama Kaggle F1 0.774 ile kısıtı ihlal ediyor.
+  Kısıtı sağlayanlar arasında en yüksek skor (a)'da.
+- **Ana sonuç: LeukemiaAttri eklemek, görülmemiş laboratuvarda ALL'ı yine ayırmıyor.**
+  - LOSO A ALL→ALL en iyi 0.08: 75 ALL görüntüsünün 6'sı.
+  - Kazanılan şey Healthy tarafında. Münih'te nötrofiller artık Healthy tipleniyor (NGS 0.00 → 0.78) ve dengeli
+    doğruluk 0.32 → 0.56'ya çıkıyor. ALL-IDB'de Healthy özgüllüğü 0.43 → 0.63.
+  - Lenfositler (LYT) hâlâ Healthy tiplenmiyor (≤ 0.06, renksiz hariç).
+- **Laboratuvar içinde bile blast tipi zayıf:** LA-CV ALL/AML dengeli doğruluğu 0.51-0.59. Aynı laboratuvarın görülmemiş
+  hastalarında lenfoblast ile miyeloblast neredeyse ayrılmıyor. Healthy ise iyi ayrılıyor (0.69-0.82).
+- Renk çıkarıldığında blast ayrımı biraz iyileşiyor (0.58-0.59), ama Kaggle'daki başarı çöküyor (0.77-0.89).
+- Hizalama (d) ve öznitelik tahmini (e) ölçülebilir bir katkı yapmıyor.
+
+### 10.6 Darboğaz tanısı: bilgi özniteliklerde var mı?
+
+Yalnızca LA TRAIN ve LA-CV hasta katları kullanıldı (`tani_*.csv`).
+
+| Girdi (yalnızca LA ile eğitilen ikili HGB, blastlar) | Dengeli doğ. | AUC |
+|---|---:|---:|
+| 73 öznitelik | 0.512 | 0.512 |
+| Renksiz öznitelikler | 0.606 | 0.629 |
+| Uzmanın 7 morfolojik öznitelik etiketi | **0.995** | 0.994 |
+
+- **Başka laboratuvar olmadan bile** 73 öznitelikle blast tipi şans düzeyinde. Sorun laboratuvar kayması değil,
+  **ölçüm**: özniteliklerimiz lenfoblastı miyeloblasttan ayıran morfolojiyi yakalamıyor.
+- Uzman etiketleri iki öznitelikte sınıfla neredeyse çakışıyor:
+  - nükleol: lenfoblastta %3, miyeloblastta %99,
+  - sitoplazma bazofilisi: %0'a karşı %99.
+
+  Bu kısmen etiketleyicinin tanıyı bilmesinden de kaynaklanabilir, yani 0.995 iyimser bir üst sınır.
+- Bu iki özniteliği bizim özniteliklerimizden tahmin etme AUC'si (blastlarda) nükleol için 0.60, bazofili için 0.56.
+  Hücre boyutu (0.75) ve sitoplazma miktarı (0.72) daha iyi tahmin ediliyor ama ALL/AML'yi ayırmaya yetmiyor.
+- Referans ölçekte (eritrosit çapı 10 px) bir nükleol 1-4 px. 1000× görüntüyü bu ölçeğe küçültmek tam da gereken
+  ayrıntıyı siliyor.
+- **Z-skor parmak izi** (`tani_zskor_parmak_izi.csv`): ayrık öznitelikler (lob sayısı, nükleol sayısı) kaynak başına
+  z-skorlandığında her kaynakta farklı değerler alıyor; tüm kaynaklarda ortak tek bir değer kalmıyor. Bu yüzden
+  z-skor hizalaması kaynağı gizlemiyor, tersine kusursuz bir kaynak etiketi üretiyor (aşağıda AUC 1.000).
+
+### 10.7 Laboratuvar kısayolu testi
+
+`laboratuvar_kisayolu.csv`, `laboratuvar_kisayolu.png`. Dört kaynağın etiketli hücrelerinden, yalnızca özniteliklerle
+kaynağı tahmin eden bir HGB eğitildi (grup iç CV, katlar dışı).
+
+| Öznitelik kümesi | Kaynak makro AUC | Sınıf içi kaynak AUC (ALL / AML / Healthy) | Sınıf içi LA'yı ayırma (ALL / AML / Healthy) |
+|---|---:|---|---|
+| v2 (58) | 0.995 | 0.990 / 0.997 / 0.992 | 1.000 / 0.997 / 0.999 |
+| (a)/(b) 73 | 0.995 | 0.989 / 0.997 / 0.992 | 1.000 / 0.997 / 0.999 |
+| (c) renksiz | 0.920 | 0.903 / 0.941 / 0.908 | 0.948 / 0.927 / 0.934 |
+| (c) göreli renk | 0.971 | 0.976 / 0.974 / 0.967 | 0.993 / 0.962 / 0.977 |
+| (d) z-skor | 1.000 | 1.000 / 1.000 / 1.000 | 1.000 / 1.000 / 1.000 |
+| (d) CORAL | 0.998 | 0.998 / 0.999 / 0.993 | 0.998 / 0.999 / 0.993 |
+| (e) + öznitelik tahmini | 0.995 | 0.990 / 0.998 / 0.992 | 1.000 / 0.999 / 0.999 |
+
+- Aynı sınıftaki bir hücrenin hangi laboratuvardan geldiği hâlâ neredeyse kusursuz tahmin ediliyor. Etiketsiz
+  hizalama bunu kırmıyor. Renksiz küme bile 0.92.
+- LA'da sınıflar aynı laboratuvardan geldiği için bu kısayol LA içinde ALL/AML ayrımına yardım etmiyor. Bu, LA-CV'deki
+  düşük blast sonucunun "gerçek" morfoloji ölçümünü yansıttığını gösteriyor.
+
+### 10.8 Son değerlendirme (LA TEST, bir kez) ve v4
+
+- Seçilen (a) yapılandırması **dört kaynağın tüm etiketli hücreleriyle** yeniden eğitildi: 25.474 hücre (LA TRAIN 4442
+  dahil, LA TEST yok).
+- İç CV ızgarası (`v4_ic_cv_izgara.csv`): öğrenme oranı 0.1, 15 yaprak, 300 iterasyon (ağırlıklı makro F1 0.844).
+- **Temperature kalibrasyonu:** T = 1.918 (ağırlıklı iç CV katlar dışı log loss).
+- **Risk eşikleri:** Düşük < 0.0714 ≤ Orta < 0.5109 ≤ Yüksek (`v4_risk_esik_adaylari.csv`, `v4_risk_esikleri_kaynak.csv`).
+  - LA'da görüntü etiketi hastanın tanısıdır. Ama lösemi hastalarının birçok görüntüsünde yalnızca normal hücre var.
+    Tanıyı görüntü etiketi saymak, alt eşiği −0.01'e itti ("Düşük" hiç kullanılamaz hâle geldi).
+  - Bu yüzden LA görüntüsü en az bir etiketli blast içeriyorsa anormal sayıldı; blastsız LA görüntüleri eşik seçimine
+    girmedi.
+  - "Düşük" alan lösemi görüntüsü oranı: Kaggle %0.3, ALL-IDB %1.7, LA %4.3, Münih %5.5. "Yüksek" alan Healthy
+    görüntü oranı: Kaggle %4.8, Münih %4.7, ALL-IDB %11.2.
+- Kayıt: `models/losemi_siniflandirici_v4_kalibre.joblib` (+ `.json`, `v4_model_ozeti.csv`).
+
+**LA TEST** (`la_test_son*.csv`, `la_test_karsilastirma.csv`, `la_test_karsilastirma.png`, `la_test_karisiklik.png`).
+Güven aralıkları: hasta düzeyi bootstrap (2000 tekrar, hastalar tanı içinde yerine koyarak çekildi), %95.
+
+| Ölçü | v2_kalibre | v3 | **v4** [%95 GA] |
+|---|---:|---:|---:|
+| ALL→ALL (hücre) | 0.031 | 0.005 | **0.450** [0.354-0.518] |
+| AML→AML (hücre) | 0.996 | 0.979 | 0.646 [0.495-0.786] |
+| Healthy→Healthy (hücre) | 0.001 | 0.274 | **0.887** [0.865-0.910] |
+| Makro F1 (hücre) | 0.135 | 0.276 | **0.652** [0.578-0.706] |
+| Blast ALL/AML dengeli doğruluk | 0.514 | 0.508 | **0.613** [0.510-0.704] |
+| Hasta: blast çoğunluğu doğru | 4/9 | 4/9 | 6/9 [3/9-8/9] |
+| Hasta: baskın anormal tip doğru | 5/9 | 5/9 | 7/9 [5/9-9/9] |
+
+- v4 karışıklık (satır gerçek; ALL / AML / Healthy):
+  - ALL: 86 / 84 / 21,
+  - AML: 68 / 153 / 16,
+  - Healthy: 37 / 45 / 644.
+- Ek AML varyantında blastların %89'u AML tipleniyor.
+- Healthy alt tipleri: nötrofil 0.96, eozinofil 0.91, monosit 0.76, lenfosit 0.60.
+- Hasta düzeyinde: 4 ALL hastasının 2'sinde blast çoğunluğu ALL (baskın tip 2/4). 5 AML hastasının hepsinde baskın tip
+  AML; birinde (hasta 15) etiketli miyeloblast yok.
+- **Yorum:** LA TEST'teki kazanç büyük, ama **laboratuvar eğitimde görüldü, yalnızca hastalar görülmedi.** Bu yeni bir
+  laboratuvara genelleme değil.
+  - Blast ALL/AML ayrımının alt güven sınırı (0.51) şansa değiyor.
+  - Görülmemiş laboratuvarda (LOSO A) ALL→ALL hâlâ 0.08.
+
+### 10.9 v4 önerisi
+
+**v4 varsayılan yapılmamalı.** Mevcut v2_kalibre varsayılan kalmalı. v4, LA benzeri 1000× yaymalar için ayrı bir
+araştırma modeli olarak tutulabilir.
+
+1. Görülmemiş laboratuvarda ALL ayrımı yok (LOSO A 0.08). v4'ün LA'daki başarısı laboratuvarı görmüş olmasından
+   geliyor.
+2. Blast ALL/AML ayrımı aynı laboratuvarda bile zayıf (LA-CV 0.53, LA TEST 0.61 [0.51-0.70]). Tanı tablosu darboğazın
+   ölçüm olduğunu gösteriyor.
+3. Pipeline'daki segmentasyon LA görüntülerinde eritrositleri çekirdek sanıyor. v4 ise uzman kutularından alınan
+   kırpımlarla eğitildi. Yani LA benzeri bir görüntü uçtan uca pipeline'dan geçerse v4'ün gördüğü hücreler eğitimdekine
+   benzemez. Bu bir LA görüntüsünde v4'ün kullanılmasını da şu an engelliyor.
+4. Kazançlar gerçek, ama Healthy tarafında: Münih nötrofilleri 0.00 → 0.78, ALL-IDB Healthy özgüllüğü 0.43 → 0.63.
+   Kaggle'daki başarı da korunuyor (0.967). Arayüzde v4 seçenek olarak sunulacaksa bu sınırlamayla birlikte sunulmalı.
+
+### 10.9a Arayüzde v4 seçeneği
+
+- Analiz sayfasına bir model seçici eklendi (`config.ANALYSIS_MODELS`). **Varsayılan v2.** v4'ün yanında şu açıklama
+  var: "Araştırma modeli: dört veri kaynağıyla eğitildi, farklı laboratuvarlarda sağlıklı hücreleri daha iyi tanıyor,
+  ancak görülmemiş laboratuvarlarda ALL/AML ayrımı sınırlı."
+- Pipeline seçilen modelin öznitelik listesine bakar. v4 seçiliyse 58 özniteliğe ek olarak 15 biyolojik öznitelik de
+  hesaplanır; bunlar eğitimdekiyle aynı fonksiyon ve girdilerle (kırpım, maske, eritrosit çapı) üretilir.
+- Risk eşikleri modele göre seçilir: v2 için 0.76 / 0.82, v4 için meta verisindeki 0.07 / 0.51.
+- PDF raporun başlığında ve "Pipeline özeti ve model bilgisi" bölümünde kullanılan model (ad, dosya, açıklama) yazar.
+  Kilitli test metrikleri yalnızca v2 raporunda yer alır; v4 raporunda bunun yerine v4'ün eşikleri ve araştırma notu
+  bulunur.
+- `python -m tests.test_arayuz`, 7 hazır örneği iki modelle de çalıştırır:
+  - v2 seviyeleri kayıtlı tabloyla, v4 seviyeleri aynı görüntünün doğrudan pipeline sonucuyla karşılaştırılır,
+  - her raporda doğru model adının bulunduğu kontrol edilir.
+- **Sınırlama:** v4 uzman kutularından kırpılan LeukemiaAttri hücreleriyle eğitildi; arayüz ise K-means
+  segmentasyonu kullanır.
+
+### 10.10 Kısıtlar
+
+- LA TEST küçük: 9 değerlendirilebilir hasta (4 ALL). Hasta düzeyi güven aralıkları geniş.
+- LA'nın tamamı tek laboratuvar ve tek kamera (Chughtai Lab, 100×). LA TEST laboratuvar düzeyinde dış test değil.
+- Uzman öznitelik etiketleri tanıyı bilerek verilmiş olabilir; uzman üst sınırı (0.995) iyimser.
+- Görüntüler en-boy oranı bozuk kaydedilmiş; düzeltme eritrosit ve lökosit kutularından tahmin edildi (1.5).
+- Yapılandırma karşılaştırmasında sabit hiperparametre kullanıldı (süre nedeniyle). Yalnızca v4 ızgarayla ayarlandı.
+- Lisans belirsiz: görüntüler ve görüntü içeren figürler paylaşılmıyor; sonuçlar yalnızca tablolarla yeniden
+  üretilebilir.
+
+### 10.11 Sunumda vurgulanacaklar
+
+- Sınıf ile laboratuvarı ayıran veri (LA) eklenince Healthy ayrımı laboratuvarlar arasında iyileşti. ALL/AML ayrımı
+  ise iyileşmedi.
+- Asıl darboğaz ölçüm: aynı laboratuvarda bile özniteliklerimiz blast tipini şans düzeyinde ayırıyor. Uzman
+  morfolojisi (nükleol, sitoplazma bazofilisi) 0.995 ayırıyor. Bu ayrıntı referans ölçekte (eritrosit çapı 10 px)
+  kayboluyor.
+- Etiketsiz hizalama (z-skor, CORAL) laboratuvar imzasını kırmadı. Z-skor ayrık özniteliklerde yeni bir kaynak parmak
+  izi üretti.
+- Sonraki adım: blastları daha yüksek çözünürlükte (yerel ölçek, 1000×) ölçen nükleol ve granül öznitelikleri.
+- Komutlar:
+  ```bash
+  python -m src.leukemiaattri cap && python -m src.leukemiaattri hucre && python -m src.leukemiaattri kontrol
+  python -m src.leukemiaattri baslangic && python -m src.leukemiaattri kural     # kural deneylerden ÖNCE
+  python -m src.leukemiaattri deney hepsi && python -m src.leukemiaattri ozet
+  python -m src.leukemiaattri laboratuvar && python -m src.leukemiaattri tani
+  python -m src.leukemiaattri son && python -m src.leukemiaattri gorseller        # LA TEST bir kez, v4
+  ```
+
+## Adım 11 — ALL/AML ayrımı
+
+### 11.1 Neden gerekti, ne yapıldı
+
+Adım 10'un darboğaz tanısı şuydu: yalnızca LeukemiaAttri (LA) ile eğitildiğinde bile 73 öznitelik blast tipini şans
+düzeyinde ayırıyor (0.51). Uzmanın 7 morfolojik etiketiyle ise ayrım 0.995. Olası neden, hücrelerin referans ölçeğe
+(eritrosit 10 px) küçültülmesiyle nükleol ve sitoplazma ayrıntısının kaybolmasıydı.
+
+Bu adım yalnızca blast tipine (lenfoblast → ALL, miyeloblast → AML) odaklanıyor. Veri LA, çünkü bu veri setinde ALL ve
+AML aynı laboratuvardan geliyor. Yapılanlar:
+- Hücreler doğal çözünürlükte ölçüldü.
+- Çekirdek maskesinin yanına hücre (sitoplazma) maskesi eklendi.
+- 114 yeni öznitelik tanımlandı (`yc_` önekli).
+- Beş yapılandırma üç sınıflandırıcıyla karşılaştırıldı.
+
+### 11.2 Ölçek ve maskeler (`src/blast_features.py`)
+
+- **Ölçek: eritrosit çapı 30 px (~4 px/µm), LA'nın doğal çözünürlüğü.** LA görüntüsü en-boy düzeltmesinden sonra
+  640×427 ve eritrositler ~30 px. Bu ölçekte nükleol 2–4 µm, yani 8–16 px; top-hat ile ölçülebilir. Referans ölçekte
+  (10 px) aynı nükleol 3–5 px'e iniyor ve JPEG gürültüsünden ayırt edilemiyor. ALL-IDB2 (eritrosit ~71 px) ve Münih
+  (~94 px) dış tipleme için yalnızca küçültülerek 30 px'e getirildi. Kural "büyütme yok".
+- **Çekirdek:** uzman kutusu %25 bağlam payıyla kesilir. Gerçek Lab'da K-means uygulanır ve en düşük b* kümesi alınır.
+  Adım 9'daki kontrast tabanı ile kutu merkezine yakın bileşenler korunur.
+- **Hücre (sitoplazma):** zemin (plazma) rengine ΔE alınır. Otsu eşiği yalnızca çekirdek dışı piksellerden hesaplanır.
+  Sonuç, kutunun 1.15 katı büyütülmüş elipsiyle sınırlanır.
+- **Gözle kontrol** (`data/processed/blast_tipi/kontrol_maskeler.png`, LA görüntüsü içerdiği için git dışı) üç düzeltme
+  getirdi:
+  1. Otsu bütün bölgede hesaplanınca çekirdeği geri kalandan ayırıyor ve soluk monosit/nötrofil sitoplazmasını
+     kaçırıyordu. Eşik artık yalnızca çekirdek dışı piksellerden hesaplanıyor.
+  2. Komşu eritrosit lobları hücreye ekleniyordu. Sitoplazma artık çekirdekten en fazla 0.4 × eritrosit çapı uzanabilir.
+  3. Nükleol eşiği 5 L*/6 px iken nükleolsüz lenfositlerde 3–14 "nükleol" sayılıyordu. Eşik 8 L*/8 px'e çıkarıldı.
+- Düzeltmelerden sonra çekirdek ve hücre sınırları tiplerin büyük çoğunluğunda doğru.
+- Kalan hatalar:
+  - Görüntü kenarında kesilen kutular (`meta_kutu_kesik` ile işaretli).
+  - Sitoplazması çok ince blastlarda hücre maskesi çekirdekle neredeyse çakışıyor; N/C buna duyarlı.
+- 10 116 kutudan 27'sinde çekirdek bulunamadı. Süre: **4.6 dk** (n_jobs=4).
+
+### 11.3 Öznitelikler (114, eritrosit 30 px ölçeğinde)
+
+| Grup | Sayı | İçerik |
+|---|---:|---|
+| N/C (`yc_nc_`) | 5 | çekirdek/hücre alan oranı, çap oranı, sitoplazma alanı ve kalınlığı, çekirdeğin hücre merkezinden kayması |
+| Şekil (`yc_sekil_`) | 14 | çekirdek ve hücre alanı/çevresi (d ile ölçekli), dairesellik, konvekslik kusurları (girinti sayısı, en derin girinti), yarıçap değişkenliği |
+| Renk (`yc_renk_`) | 32 | çekirdek ve sitoplazma Lab/HSV ortalama ve std, zemine ve birbirine göre farklar |
+| Bazofili (`yc_bazofili_`) | 4 | sitoplazma maviliği, çekirdeğe göre göreli b* ve L*, mavi-kırmızı eksen konumu |
+| Kromatin (`yc_kromatin_`) | 37 | çekirdek GLCM d = 1, 2, 4, 8; LBP r = 1, 2, 3; Gabor 3 frekans × 4 açı; L* entropi/çarpıklık |
+| Nükleol (`yc_nukleol_`) | 4 | beyaz top-hat ile çekirdek içi açık lekeler: sayı, alan oranı, en büyük, kontrast |
+| Sitoplazma dokusu (`yc_sitdoku_`) | 18 | sitoplazma GLCM d = 1, 2; LBP r = 1; granül (siyah top-hat) ve vakuol (beyaz top-hat) yoğunluk, alan, kontrast |
+
+### 11.4 Deney düzeni ve ön kayıtlı kural
+
+- **Veri:** LA TRAIN blastları (ALL 1 510, AML 1 762; 31 hasta). Katlar Adım 10'daki hasta gruplu 5 kat. LA TEST
+  hastaları hiçbir katta yok (kod düzeyinde kontrol edildi).
+- **Ölçüler:**
+  - Katlar dışı tahminler birleştirilerek blast ALL/AML dengeli doğruluğu.
+  - Hasta düzeyinde çoğunluk tipi doğruluğu.
+- **Kural** (`outputs/blast_tipi/secim_kurali.csv`, 18:51'de, deneylerden ÖNCE yazıldı):
+  - LA-CV dengeli doğruluğu en yüksek aday seçilir.
+  - Eşitlikte girdi sayısı az olan, o da eşitse LR < SVM < HGB öncelikli.
+  - Uzmanın gerçek etiketleri yalnızca üst sınırdır, aday değildir.
+  - **v5 için "belirgin kazanç" koşulu:** LA-CV ≥ (a)'nın en iyisi + 0.10 **ve** LA TEST %95 GA alt sınırı > 0.613
+    (v4'ün LA TEST blast dengeli doğruluğu).
+- **İki aşamalı modelde sızıntı önlemi:**
+  - 7 etiket modeli (HGB) yalnızca eğitim hastalarının etiketli hücreleriyle eğitilir.
+  - İkinci aşamanın eğitim girdileri, eğitim hastaları içinde iç 5 katla üretilen katlar dışı olasılıklardır.
+  - Doğrulama hastaları hiçbir aşamada görülmez.
+
+### 11.5 Sonuçlar (LA-CV, katlar dışı birleşik)
+
+| Yapılandırma | HGB | SVM | LR | Hasta (en iyi) | Süre |
+|---|---:|---:|---:|---:|---:|
+| (a) Adım 10 öznitelikleri (73, referans ölçek) | 0.514 | 0.543 | 0.527 | 22/31 | ~1 dk |
+| (b) Yüksek çözünürlüklü (114) | 0.539 | 0.580 | 0.580 | 24/31 | ~2 dk |
+| (c) (b) + karşılıklı bilgi seçimi (30) | 0.541 | 0.592 | 0.606 | 23/31 | <1 dk |
+| (c) (b) + L1 seçimi | 0.537 | 0.576 | 0.595 | 23/31 | <1 dk |
+| **(d) İki aşama: 7 etiket tahmini → tip** | 0.600 | 0.623 | **0.643** | 24/31 | ~77 dk* |
+| (e) (d) + (b) | 0.526 | 0.561 | 0.570 | 22/31 | (d) ile ortak |
+| Üst sınır: uzmanın gerçek 7 etiketi (aday değil) | 0.995 | 0.993 | 0.995 | 31/31 | <1 dk |
+
+\* Birinci aşama (7 etiket × iç 5 kat) her dış katta bir kez hesaplanıp (d) ve (e) için paylaşıldı (~15 dk/kat).
+Deneyin toplam süresi **83 dk**.
+
+- **Seçilen: (d) iki aşama + lojistik regresyon (0.643).**
+- Katlar arası std 0.05–0.13. Hasta sayısı az olduğu için yapılandırmalar arasındaki farkların çoğu bu oynaklığın
+  içinde kalıyor.
+- Yüksek çözünürlük tek başına küçük bir kazanç getirdi: (a)'dan (b)'ye en iyi 0.543 → 0.580.
+- Açık bir kazanç ancak morfolojik etiketler ara hedef yapıldığında görüldü: 0.643.
+- (e)'nin (d)'den kötü olması, 114 özniteliğin 31 hastalık eğitimde aşırı uyduğunu gösteriyor. Etiket olasılıkları
+  daha az serbestlikli ve daha genellenebilir bir ara temsil.
+
+**Birinci aşama, uzman etiketlerinin tahmini** (`oznitelik_etiketi_tahmini.csv`, dengeli doğruluk; cell_size 3
+sınıflı olduğu için şans 0.33, diğerleri ikili olduğu için şans 0.50):
+
+| Etiket | Tüm etiketli hücreler | Yalnız blastlar |
+|---|---:|---:|
+| cytoplasm (miktar) | 0.76 | 0.71 |
+| nuclear_chromatin | 0.72 | 0.49 |
+| nucleolus | 0.68 | 0.60 |
+| nuclear_shape | 0.67 | 0.53 |
+| cytoplasmic_basophilia | 0.65 | 0.59 |
+| cytoplasmic_vacuoles | 0.52 | 0.60 |
+| cell_size | 0.50 | 0.49 |
+
+- Etiketler tüm hücre tiplerinde orta düzeyde tahmin ediliyor.
+- **Blastlar içinde** kromatin ve çekirdek şekli şans düzeyinde. Bu iki etiket asıl olarak blastı olgun hücreden
+  ayırıyor.
+- Blast tipi için en iyi tahmin edilen etiketler sitoplazma miktarı (0.71), nükleol (0.60) ve bazofili (0.59).
+
+### 11.6 Öznitelik önemi (yalnızca LA TRAIN)
+
+**İkinci aşama** (`iki_asama_onem.csv`; permütasyonla dengeli doğruluk düşüşü, LR katsayısının işareti ALL yönünde):
+
+| Girdi | Düşüş | LR katsayısı | Yorum |
+|---|---:|---:|---|
+| P(cytoplasm = bol) | 0.131 | −0.82 | bol sitoplazma → AML |
+| P(cell_size = küçük) | 0.097 | +0.57 | küçük hücre → ALL |
+| P(nuclear_chromatin = 1) | 0.049 | +0.66 | kromatin örüntüsü → ALL |
+| P(vacuoles), P(basophilia), diğerleri | ≤ 0.01 | | katkı küçük |
+
+**Tek değişkenli AUC** (`oznitelik_auc.csv`), blastlarda en ayırt edici öznitelikler:
+- Çekirdek çevresi 0.74, çekirdek alanı 0.72, hücre alanı 0.70: AML'de daha büyük.
+- Çekirdek dairesellik 0.69: ALL'da daha yuvarlak.
+- Çekirdek tonu (H) 0.72 ve çekirdek a* 0.66: AML'de daha kırmızımsı.
+- Sitoplazma LBP entropisi 0.68 ve düzensizliği 0.67: AML'de daha dokulu, granülasyonla uyumlu.
+
+**Grup ablasyonu** (`grup_ablasyonu.csv`, LR, (b) öznitelikleri):
+
+| Yalnız bu grup | Dengeli doğruluk |
+|---|---:|
+| Şekil (14) | 0.696 |
+| N/C (5) | 0.611 |
+| Nükleol (4) | 0.592 |
+| Sitoplazma dokusu (18) | 0.579 |
+| Bazofili (4) | 0.541 |
+| Renk (32) | 0.517 |
+| Kromatin (37) | 0.498 |
+| Tümü (114) | 0.580 |
+
+Ablasyonla ilgili notlar:
+- Yalnızca şekil grubu (0.696), seçilen yapılandırmadan (0.643) yüksek. Ancak bu, sonuçlara bakıldıktan sonra yapılan
+  bir **keşif** analizi; ön kayıtlı aday listesinde yoktu ve seçimi değiştirmez.
+- Yine de şunu gösteriyor: az sayıda, morfolojik anlamı açık öznitelik bu veri boyutunda (31 hasta) büyük bir kümeden
+  daha iyi genelliyor.
+- Kromatin dokusu (37 öznitelik) tek başına şans düzeyinde.
+
+**N/C oranı:**
+- Literatürde ayırt edici olan N/C oranı burada tek başına zayıf: AUC 0.54; ALL ortalaması 0.78, AML ortalaması 0.77.
+- Grup olarak (5 öznitelik) 0.611 veriyor. Grup çıkarılınca düşüş 0.016, yani bilginin bir kısmı şekil öznitelikleriyle
+  ortak.
+- Olası nedenler:
+  - Blast sitoplazması çok ince ve renk olarak zemine ve eritrosite yakın, bu yüzden hücre maskesindeki hata N/C'yi
+    doğrudan etkiliyor.
+  - LA'daki miyeloblastların önemli bir kısmı az sitoplazmalı tipte.
+
+### 11.7 Son değerlendirme: LA TEST (bir kez)
+
+- **LA TEST'in kullanım geçmişi:** Adım 10'da v4 için bir kez kullanılmıştı. Bu, ikinci ve son kullanım.
+  `la_test_sonuc.csv` varsa `son` yeniden çalışmaz.
+- **Görülme durumu:** Laboratuvar eğitimde görüldü, hastalar görülmedi.
+- **Seçilen model:** (d) LR, LA TRAIN'in tamamıyla eğitildi. İkinci aşama, hasta katlarının katlar dışı etiket
+  olasılıklarıyla eğitildi. Süre **3.1 dk** (dış tipleme dahil).
+
+| LA TEST blast ALL/AML (191 ALL, 237 AML; 4 ALL + 5 AML hastası) | v4 (Adım 10) | Adım 11 (d) LR |
+|---|---:|---:|
+| Dengeli doğruluk [hasta bootstrap %95 GA] | 0.613 [0.510–0.704] | **0.650 [0.476–0.771]** |
+| ALL duyarlılığı | | 0.550 [0.241–0.768] |
+| AML duyarlılığı | | 0.751 [0.589–0.862] |
+| AUC | | 0.725 [0.520–0.869] |
+| Hasta: baskın tip doğru | 7/9 | 6/9 [3/9–8/9] (ALL 2/4, AML 4/5) |
+
+- Hücre düzeyindeki dengeli doğruluk LA-CV ile tutarlı (0.643 → 0.650).
+- Güven aralığı çok geniş ve alt sınırı şansın altına iniyor.
+- Hasta düzeyinde iki ALL hastası (6 ve 18) çoğunlukla AML tiplendi. Model AML'ye yatkın.
+- v4'e göre hücre düzeyi kazanç (0.613 → 0.650) güven aralıklarının içinde kalıyor; anlamlı değil.
+
+**Dış tipleme (ek bilgi; başka laboratuvar ve çözünürlük, model görmedi):**
+
+| Küme | Kırpım | Ölçek | ALL tiplenen | AML tiplenen | Beklenene uygun |
+|---|---:|---:|---:|---:|---:|
+| ALL-IDB2 ALL (`_1`) | 130 | 0.46 | 0.231 | 0.769 | 0.231 |
+| Münih MYO (miyeloblast) | 1 000 | 0.32 | 0.085 | 0.915 | 0.915 |
+
+- Münih'teki yüksek oran ayrım anlamına gelmiyor, çünkü ALL-IDB2 lenfoblastlarının da %77'si AML tipleniyor.
+- Model başka laboratuvarlarda topluca AML'ye kayıyor. İki kümenin ortalaması 0.57.
+- Nedenleri:
+  - Farklı boya: ALL-IDB2 çekirdekleri daha koyu ve kırmızımsı. Çekirdek tonu ve a*, AML yönündeki en güçlü renk
+    öznitelikleri.
+  - Farklı optik: küçültme ve bulanıklık dokuyu değiştiriyor.
+  - Farklı segmentasyon: dış kırpımlarda uzman kutusu yok, merkez hücre kullanılıyor.
+- Laboratuvar imzası (Adım 9–10) bu öznitelikler için de sürüyor.
+
+### 11.8 v5 kararı
+
+- Ön kayıtlı koşul **sağlanmadı**, bu yüzden v5 kaydedilmedi (`v5_karari.csv`):
+  - LA-CV: 0.6426 < 0.5429 + 0.10 = 0.6429 (0.0003 farkla).
+  - LA TEST GA alt sınırı: 0.476 < 0.613.
+- Varsayılan model (v2) ve arayüz değişmedi.
+
+**Öneri:**
+- Blast tipi için ikinci aşama şu an önerilmiyor. Kazanç aynı laboratuvar içinde bile istatistiksel olarak belirsiz,
+  başka laboratuvarlarda ise model AML'ye kayıyor.
+- İki aşamalı yaklaşım yine de en umut verici yön. Hem en iyi LA-CV sonucunu verdi hem de açıklanabilir.
+- **Arayüze ileride eklenirse:**
+  - Her anormal hücrenin kırpımının yanında 7 morfolojik özelliğin tahmini olasılık çubuğu gösterilebilir
+    ("sitoplazma: bol 0.72", "nükleol: belirgin 0.61" gibi).
+  - Blast tipi kararına en çok katkı yapan iki özellik vurgulanabilir (LR katsayısı × olasılık).
+  - Bu etiketlerin ölçüm doğruluğu (blastlarda 0.49–0.71) tablo olarak hemen yanında yazmalı. Böylece kullanıcı
+    "uzman görüşü" değil "tahmini özellik" gördüğünü bilir.
+  - Morfolojik etiketler LA'ya özgü ve uzman kutularından eğitildi. Pipeline'ın kendi segmentasyonuyla kullanılmadan
+    önce kendi kırpımlarımızda doğrulanmalı.
+
+### 11.9 Literatürle karşılaştırma
+
+Kullanıcının verdiği bağlantıdaki (PMC6817297) makale: **L. Bigorra, A. Merino, S. Alférez, J. Rodellar, "Feature
+Analysis and Automatic Identification of Leukemic Lineage Blast Cells and Reactive Lymphoid Cells from Peripheral
+Blood Cell Images," J Clin Lab Anal 2017;31(2):e22024, doi:10.1002/jcla.22024.**
+- Not: bağlantı "Alférez ve ark. 2019, Cytometry Part B" olarak verilmişti. Bağlantıdaki makale ise yukarıdaki J Clin
+  Lab Anal çalışması. Rakamlar bu makaleden alındı.
+
+**Makalenin yaptığı:**
+- Tek merkez (Hospital Clínic Barcelona, CellaVision DM96, 363×360 px, MGG).
+- 696 eğitim görüntüsü (32 hasta) ve bağımsız 15 hastadan 220 doğrulama görüntüsü.
+- 2 379 renk-doku ve geometrik öznitelik; CMIM ile 60'a indirildi; RBF SVM.
+
+| | Bigorra/Alférez ve ark. | Bu çalışma (Adım 11) |
+|---|---|---|
+| En önemli öznitelik | N/C oranı (ALL 4.21, AML 2.98), ardından çekirdek doku ve sitoplazma "sum average" (granülasyon) | Çekirdek/hücre boyutu ve şekli, sitoplazma miktarı; N/C tek başına zayıf (AUC 0.54), sitoplazma dokusu AML'de yüksek |
+| Eğitim CV (3 sınıf, reaktif lenfosit dahil) | %90.1; LBC %87.8, MBC %88.0 | 2 sınıf, hasta gruplu: 0.643 |
+| Bağımsız hasta doğrulaması | genel %80; **LBC %74, MBC %82** | LA TEST: ALL %55, AML %75; dengeli 0.650 |
+| Laboratuvar | tek merkez | tek laboratuvar (LA); başka laboratuvarda AML'ye kayma |
+
+**Karşılaştırmanın yorumu:**
+- **Tutarlı olan:**
+  - Sitoplazma bilgisi (miktar ve granülasyon/doku) iki çalışmada da miyeloid/lenfoid ayrımını taşıyor.
+  - İki çalışmada da bağımsız hastalarda başarı CV'nin belirgin altına düşüyor.
+- **Farklı olan:**
+  - N/C'nin gücü. Makalede N/C ilk sırada, bizde zayıf. Olası nedenler: CellaVision'ın standart, yüksek kaliteli tek
+    hücre görüntüleri sitoplazma sınırını daha güvenilir veriyor; makalenin CV'si hasta gruplu olmayabilir; LA'daki
+    blast morfolojisi farklı.
+  - Mutlak düzey. Makalenin bağımsız hasta sonucu (%74/%82), bizim LA TEST'imizden (%55/%75) yüksek.
+- **Bizim sonuçlarımızın daha karamsar olmasının nedenleri:**
+  - Hasta gruplu CV ve dengeli doğruluk.
+  - Akıllı telefon kamerasıyla çekilmiş, daha düşük çözünürlüklü LA görüntüleri.
+  - Uzman kutusu içinde otomatik segmentasyon.
+- **Ortak sınır:** Her iki çalışma da tek merkezli. Başka laboratuvara genelleme gösterilmedi. Bizim dış tiplememiz
+  bunun neden önemli olduğunu gösteriyor.
+
+### 11.10 Süreler
+
+| Bölüm | Süre |
+|---|---:|
+| hucre (10 116 kutu, n_jobs=4) | 4.6 dk |
+| kontrol (3 kez, düzeltmelerle) | 3 × 9 sn |
+| deney (6 yapılandırma × 3 sınıflandırıcı + üst sınır, 5 kat) | 83 dk |
+| onem (AUC, ablasyon, ikinci aşama permütasyonu) | 13.3 dk |
+| son (LA TEST + dış tipleme 1 130 kırpım) | 3.1 dk |
+| gorseller | 2 sn |
+| **Toplam** | **~105 dk** |
+
+### 11.11 Kısıtlar
+
+- 31 eğitim hastası, 9 test hastası: güven aralıkları çok geniş.
+- LA TEST ikinci kez kullanıldı. İlk kullanım (v4) bu adımın tasarımını etkilemiş olabilir; tasarım darboğaz tanısına
+  dayanıyordu.
+- Uzman kutuları kullanıldı. Pipeline'ın kendi segmentasyonuyla başarı ölçülmedi.
+- Morfolojik etiketler tek bir laboratuvarın uzmanlarından geliyor.
+- Dış tiplemede kutu yok, merkez hücre kullanıldı. Ölçek tahmini Adım 9'un eritrosit çapı medyanından geliyor.
+
+### 11.12 Sunumda vurgulanacaklar
+
+- Çözünürlüğü artırmak tek başına yetmedi: 0.54 → 0.58.
+- Uzmanın morfolojik etiketlerini ara hedef yapan açıklanabilir iki aşamalı model en iyisiydi: 0.64 CV, 0.65 TEST.
+- Ayrımı taşıyan sinyal literatürle kısmen uyumlu: sitoplazma miktarı ve dokusu, hücre/çekirdek boyutu. N/C bu veride
+  zayıf.
+- Ön kayıtlı koşul sağlanmadı, v5 kaydedilmedi. Başka laboratuvarda model AML'ye kayıyor.
+- Grafikler:
+  - `outputs/blast_tipi/deney_sonuclari.png`
+  - `outputs/blast_tipi/etiket_tahmini.png`
+  - `outputs/blast_tipi/oznitelik_onemi.png`
+  - `outputs/blast_tipi/la_test.png`
+- Komutlar:
+  ```bash
+  python -m src.blast_type hucre && python -m src.blast_type kontrol
+  python -m src.blast_type kural && python -m src.blast_type deney     # kural deneylerden ÖNCE
+  python -m src.blast_type onem && python -m src.blast_type son        # LA TEST bir kez
+  python -m src.blast_type gorseller
+  ```
+
+![Deney sonuçları](../outputs/blast_tipi/deney_sonuclari.png)
+![Öznitelik önemi](../outputs/blast_tipi/oznitelik_onemi.png)
+![LA TEST](../outputs/blast_tipi/la_test.png)
