@@ -36,6 +36,9 @@ from src.config import (
     BLAST_NUCLEOLUS_MIN_AREA,
     BLAST_NUCLEOLUS_RADIUS,
     BLAST_SPOT_CONTRAST,
+    BLAST_V2_ELLIPSE,
+    BLAST_V2_WINDOW_DEG,
+    BLAST_V2_TOLERANCE,
     BLAST_VACUOLE_RADIUS,
     KMEANS_K,
     KMEANS_N_INIT,
@@ -240,7 +243,7 @@ def cell_in_region(lab: np.ndarray, nucleus: np.ndarray, limit: np.ndarray, plas
     return cell | nucleus
 
 
-def segment_box(rgb: np.ndarray, box: tuple, rbc: float) -> dict | None:
+def segment_box(rgb: np.ndarray, box: tuple, rbc: float, version: str = "v1") -> dict | None:
     """
     Uzman kutulu hücre (LeukemiaAttri): çekirdek kutu içinde, hücre kutunun büyütülmüş iç elipsi içinde.
 
@@ -248,6 +251,7 @@ def segment_box(rgb: np.ndarray, box: tuple, rbc: float) -> dict | None:
         rgb: Renk normalize RGB bölge (kutu + bağlam payı).
         box: (x0, y0, x1, y1) kutu, bölge koordinatlarında.
         rbc: Eritrosit çapı (px).
+        version: "v1" (Adım 11) veya "v2" (Adım 12 düzeltilmiş sitoplazma maskesi, refine_cell).
 
     Döndürür:
         {cekirdek, hucre, zemin (Lab), kenarda} veya çekirdek bulunamazsa None.
@@ -261,13 +265,79 @@ def segment_box(rgb: np.ndarray, box: tuple, rbc: float) -> dict | None:
         return None
     lab = lab_true(rgb)
     plasma = plasma_color(lab, nucleus, rbc)
-    cell = cell_in_region(lab, nucleus, ellipse_mask((H, W), box, BLAST_CELL_ELLIPSE), plasma, rbc)
+    limit = ellipse_mask((H, W), box, BLAST_V2_ELLIPSE if version == "v2" else BLAST_CELL_ELLIPSE)
+    cell = cell_in_region(lab, nucleus, limit, plasma, rbc)
+    if version == "v2":
+        cell = refine_cell(nucleus, cell, rbc)
     edge = np.zeros((H, W), bool)
     edge[[0, -1], :] = edge[:, [0, -1]] = True
     return {"cekirdek": nucleus, "hucre": cell, "zemin": plasma, "kenarda": bool((cell & edge).any())}
 
 
-def segment_center(rgb: np.ndarray, rbc: float) -> dict | None:
+def polar_extent(mask: np.ndarray, center: tuple, angles: np.ndarray, r_max: float) -> np.ndarray:
+    """
+    Merkezden çıkan her ışın boyunca maskenin en dış noktasına uzaklık (ışın 0.5 px adımla örneklenir).
+
+    Parametreler:
+        mask: bool maske.
+        center: (y, x) merkez.
+        angles: Işın açıları (radyan).
+        r_max: En büyük yarıçap (px).
+
+    Döndürür:
+        Açı başına uzaklık (ışın maskeye hiç değmiyorsa 0).
+    """
+    H, W = mask.shape
+    rs = np.arange(0, r_max, 0.5)
+    xs = np.rint(center[1] + rs[:, None] * np.cos(angles)[None, :]).astype(int)
+    ys = np.rint(center[0] + rs[:, None] * np.sin(angles)[None, :]).astype(int)
+    ok = (xs >= 0) & (xs < W) & (ys >= 0) & (ys < H)
+    hit = np.zeros(xs.shape, bool)
+    hit[ok] = mask[ys[ok], xs[ok]]
+    last = np.where(hit.any(axis=0), len(rs) - 1 - np.argmax(hit[::-1], axis=0), -1)
+    return np.where(last >= 0, rs[np.clip(last, 0, None)], 0.0)
+
+
+def refine_cell(nucleus: np.ndarray, cell: np.ndarray, rbc: float) -> np.ndarray:
+    """
+    Adım 12 sitoplazma düzeltmesi. Adım 11 hücre maskesi 30 blastlık gözle kontrolde 13 hücrede komşu eritrosite ya da
+    hücreye dar bir "lob" olarak taşıyordu (src/patient_level.py maske). Blast sitoplazması çekirdeğin çevresinde
+    açıyla yavaş değişen bir halkadır (eksantrik olsa bile geniş bir açısal sektöre yayılır); taşmalar ise dar
+    sektörlerde ani kalınlık sıçramasıdır. Çekirdek ağırlık merkezinden 360 ışında sitoplazma kalınlığı
+    w(θ) = r_hücre(θ) − r_çekirdek(θ) ölçülür, w'ye dairesel gri-ton açma (BLAST_V2_WINDOW_DEG pencere) uygulanır ve
+    hücre, çekirdek + açılmış kalınlık + tolerans (BLAST_V2_TOLERANCE × d) ile çizilen yıldız çokgenle kesiştirilir:
+    açılmış profili toleranstan fazla aşan kalınlık (pencereden dar sıçrama) kesilir. Pencereden geniş taşmaları ise
+    segment_box'ta v2'nin daha sıkı kutu elipsi (BLAST_V2_ELLIPSE) keser. Maske hiçbir yerde büyümez.
+
+    Parametreler:
+        nucleus: Çekirdek maskesi.
+        cell: Adım 11 hücre maskesi (çekirdeği içerir).
+        rbc: Eritrosit çapı (px).
+
+    Döndürür:
+        Düzeltilmiş bool hücre maskesi (çekirdeği içerir).
+    """
+    ys, xs = np.nonzero(nucleus)
+    if len(ys) == 0:
+        return cell
+    center = (ys.mean(), xs.mean())
+    angles = np.deg2rad(np.arange(0, 360, 1.0))
+    r_max = float(np.hypot(*cell.shape))
+    r_nuc = polar_extent(nucleus, center, angles, r_max)
+    r_cell = np.maximum(polar_extent(cell, center, angles, r_max), r_nuc)
+    width = ndi.grey_opening(r_cell - r_nuc, size=int(BLAST_V2_WINDOW_DEG), mode="wrap")
+    r_new = r_nuc + np.minimum(width + BLAST_V2_TOLERANCE * rbc, r_cell - r_nuc) + 0.5   # +0.5 px: yuvarlama payı
+    pts = np.stack([center[1] + r_new * np.cos(angles), center[0] + r_new * np.sin(angles)], axis=1)
+    star = np.zeros(cell.shape, np.uint8)
+    cv2.fillPoly(star, [np.rint(pts).astype(np.int32)], 1)
+    refined = cell & star.astype(bool)
+    # Kesişim çekirdekten kopan küçük parçalar bırakabilir: çekirdeğe bağlı bileşen tutulur
+    n, labels = cv2.connectedComponents((refined | nucleus).astype(np.uint8), connectivity=8)
+    keep = np.unique(labels[nucleus & (labels > 0)])
+    return np.isin(labels, keep) & (labels > 0) | nucleus
+
+
+def segment_center(rgb: np.ndarray, rbc: float, version: str = "v1") -> dict | None:
     """
     Uzman kutusu olmayan tek hücre kırpımı (ALL-IDB2, Münih): çekirdek tüm kırpımda K-means ile, merkeze en yakın
     büyük bileşen; hücre çekirdek merkezli diskle (BLAST_EXTERNAL_DISK × d) sınırlanır.
@@ -275,6 +345,8 @@ def segment_center(rgb: np.ndarray, rbc: float) -> dict | None:
     Parametreler:
         rgb: Renk normalize, çalışma ölçeğine getirilmiş RGB kırpım.
         rbc: Eritrosit çapı (px).
+        version: "v1" (Adım 11) veya "v2" (Adım 12: refine_cell açısal düzeltmesi; uzman kutusu olmadığı için kutu
+            elipsi yok, sınır BLAST_EXTERNAL_DISK diski).
 
     Döndürür:
         {cekirdek, hucre, zemin, kenarda} veya None.
@@ -289,6 +361,8 @@ def segment_center(rgb: np.ndarray, rbc: float) -> dict | None:
     yy, xx = np.mgrid[:H, :W]
     limit = np.hypot(xx - xs.mean(), yy - ys.mean()) <= BLAST_EXTERNAL_DISK * rbc
     cell = cell_in_region(lab, nucleus, limit, plasma, rbc)
+    if version == "v2":
+        cell = refine_cell(nucleus, cell, rbc)
     edge = np.zeros((H, W), bool)
     edge[[0, -1], :] = edge[:, [0, -1]] = True
     return {"cekirdek": nucleus, "hucre": cell, "zemin": plasma, "kenarda": bool((cell & edge).any())}

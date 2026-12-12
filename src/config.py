@@ -69,6 +69,7 @@ STAGE_OUTPUT_DIRS = {
     "multicenter": OUTPUTS_DIR / "multicenter",
     "leukemiaattri": OUTPUTS_DIR / "leukemiaattri",
     "blast_tipi": OUTPUTS_DIR / "blast_tipi",
+    "hasta_tani": OUTPUTS_DIR / "hasta_tani",
 }
 # ALL-IDB görüntüsü içeren figürler ve dış veri ara dosyaları (git dışı: data/ .gitignore kapsamında)
 EXTERNAL_PROCESSED_DIR = DATA_DIR / "processed" / "external"
@@ -616,6 +617,40 @@ BLAST_INNER_FOLDS = 5
 BLAST_GAIN_MIN = 0.10
 BLAST_V4_LA_TEST = 0.613
 BLAST_MODEL_FILE = "losemi_blast_tipi_v5"
+
+# ---------------------------------------------------------------------------
+# Adım 12: hasta düzeyinde ALL/AML tanısı (python -m src.patient_level)
+# ---------------------------------------------------------------------------
+# Görüntü içeren kontrol figürleri ve hücre tabloları (git dışı; LeukemiaAttri lisansı belirsiz)
+PATIENT_PROCESSED_DIR = PROCESSED_DATA_DIR / "hasta_tani"
+# Hasta düzeyinde birleştirme yöntemleri (hücre P(ALL) olasılıklarından hastanın tanısı):
+# kesik ortalama her iki uçtan %20 atar (31 hastanın çoğunda ≥ 20 blast; uçtaki yanlış segmentasyonlu hücrelerin etkisini
+# keser, %20 ile ortanca arasında makul bir orta yol). Log-olasılık toplamında olasılıklar [0.01, 0.99]'a kırpılır:
+# tek bir aşırı emin hücre (log 1e-6 ≈ −14) onlarca hücrenin oyunu silmesin.
+PATIENT_TRIM = 0.20
+PATIENT_LOG_CLIP = 0.01
+# Karar eşiği sabit 0.5 (log toplamında 0): sınıf dengeli lojistik regresyon, eşik ayarı yapılmaz (31 hastada eşik
+# ayarı bir serbestlik derecesi daha ekler ve iç döngüde aşırı uyum yaratır).
+PATIENT_THRESHOLD = 0.5
+# Blast sayısı eğrisi: hasta başına n blast rastgele alt örneklenir (200 tekrar); LA TRAIN'de hasta başına blast medyanı 66.
+PATIENT_CURVE_N = (1, 2, 3, 5, 7, 10, 15, 20, 30, 50)
+PATIENT_CURVE_REPEATS = 200
+# Hedef (kullanıcı tanımı): iç içe CV hasta düzeyi dengeli doğruluk ≥ 0.80.
+PATIENT_TARGET = 0.80
+# Sitoplazma maskesi gözle kontrolü: 30 rastgele LA TRAIN blastı (15 lenfoblast + 15 miyeloblast).
+PATIENT_MASK_CHECK_N = 30
+# Sitoplazma düzeltmesi (v2; blast_features.segment_box + refine_cell). 30 blastlık gözle kontrolde Adım 11 hücre
+# maskesi 13 hücrede komşu eritrosite / hücreye taşıyordu; taşmaların çoğu uzman kutusunun dışına ya da köşesine uzanıyor
+# ve çekirdek merkezinden bakınca 15-100° genişlikte.
+# 1) Hücre sınırı kutunun iç elipsi, ölçek 1.0 (v1: 1.15). LA uzman kutuları blastı sıkı çevreliyor; 1.15'in payı
+#    nötrofil / kenar hücreleri içindi, Adım 12 yalnızca blastlarla ilgilenir.
+# 2) Açısal kalınlık profiline dairesel gri-ton açma, pencere 90° + tolerans 0.1 × d (≈3 px ≈ 0.75 µm): pencereden dar
+#    çıkıntıları siler. Denenen biçimler: toleranssız açma doğal kalınlık dalgalanmasını da tıraşladı (sitoplazma alanı
+#    medyanı ~%30 düştü); 120° dairesel medyan, 70-100°'lik eritrosit loblarını silemedi (medyan lobun içinde kalıyor).
+BLAST_V2_ELLIPSE = 1.0
+BLAST_V2_WINDOW_DEG = 90
+BLAST_V2_TOLERANCE = 0.10
+PATIENT_MODEL_FILE = "blast_tipi_v1"
 
 ANALYSIS_MODELS = {
     "v2": {

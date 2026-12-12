@@ -150,7 +150,7 @@ def box_region(rgb: np.ndarray, box: tuple) -> tuple[np.ndarray, tuple, bool]:
     return rgb[Y0:Y1, X0:X1], (x - X0, y - Y0, x + w - X0, y + h - Y0), cut
 
 
-def image_rows(image_id: str, boxes: pd.DataFrame, keep: bool = False) -> list[dict]:
+def image_rows(image_id: str, boxes: pd.DataFrame, keep: bool = False, version: str = "v1") -> list[dict]:
     """
     Bir görüntünün tüm kutularının yüksek çözünürlüklü öznitelikleri.
 
@@ -158,6 +158,7 @@ def image_rows(image_id: str, boxes: pd.DataFrame, keep: bool = False) -> list[d
         image_id: Görüntü kimliği.
         boxes: Kutular (kutu_id, x, y, w, h).
         keep: True ise bölge ve maskeler de döndürülür (kontrol figürü).
+        version: Maske sürümü ("v1" Adım 11, "v2" Adım 12 düzeltilmiş sitoplazma).
 
     Döndürür:
         Satırlar (çekirdek bulunamayan kutu: yalnızca kutu_id + meta_yc_cekirdek_yok).
@@ -168,7 +169,7 @@ def image_rows(image_id: str, boxes: pd.DataFrame, keep: bool = False) -> list[d
     rows = []
     for b in boxes.itertuples(index=False):
         region, box, cut = box_region(rgb, (b.x, b.y, b.w, b.h))
-        seg = segment_box(region, box, BLAST_LA_NATIVE_RBC_PX)
+        seg = segment_box(region, box, BLAST_LA_NATIVE_RBC_PX, version=version)
         if seg is None:
             rows.append({"kutu_id": b.kutu_id, "meta_yc_cekirdek_yok": True})
             continue
@@ -180,11 +181,11 @@ def image_rows(image_id: str, boxes: pd.DataFrame, keep: bool = False) -> list[d
     return rows
 
 
-def rows_chunk(items: list[tuple[str, pd.DataFrame]]) -> list[dict]:
-    """Bir parça görüntüyü işler (paralel işçide; görüntüler tek tek okunur)."""
+def rows_chunk(items: list[tuple[str, pd.DataFrame]], version: str = "v1") -> list[dict]:
+    """Bir parça görüntüyü işler (paralel işçide; görüntüler tek tek okunur; version: maske sürümü)."""
     out = []
     for image_id, boxes in items:
-        out += image_rows(image_id, boxes)
+        out += image_rows(image_id, boxes, version=version)
     return out
 
 
@@ -265,10 +266,13 @@ def run_mask_check(per_class: int = 7) -> None:
 # 3) Veri
 # ---------------------------------------------------------------------------
 
-def load_data() -> pd.DataFrame:
+def load_data(cells_csv: Path | None = None) -> pd.DataFrame:
     """
     LA hücreleri: Adım 10 tablosu (etiketler, 73 öznitelik, 7 uzman etiketi) + yüksek çözünürlüklü öznitelikler.
     Yalnızca iki öznitelik setinde de çekirdeği bulunan hücreler; hasta katları (Adım 10, LA TRAIN) eklenir.
+
+    Parametreler:
+        cells_csv: Yüksek çözünürlüklü öznitelik tablosu (varsayılan Adım 11 la_blast_hucre.csv; Adım 12 v2 tablosu).
 
     Döndürür:
         Hücre tablosu (kat: TRAIN hastaları için 0-4, TEST için -1).
@@ -276,7 +280,7 @@ def load_data() -> pd.DataFrame:
     from src.leukemiaattri import la_cells
 
     la = la_cells()
-    hi = pd.read_csv(proc_dir() / CELLS_CSV)
+    hi = pd.read_csv(cells_csv or proc_dir() / CELLS_CSV)
     hi = hi[~hi["meta_yc_cekirdek_yok"].astype(bool)].drop(columns=["meta_yc_cekirdek_yok"])
     cells = la.merge(hi, on="kutu_id", how="inner", validate="one_to_one")
     folds = pd.read_csv(LA_FOLDS_CSV).set_index("hasta")["kat"]
@@ -955,13 +959,14 @@ def external_items() -> list[tuple[str, str, Path, float]]:
     return items
 
 
-def external_chunk(items: list[tuple[str, str, Path, float]]) -> list[dict]:
+def external_chunk(items: list[tuple[str, str, Path, float]], version: str = "v1") -> list[dict]:
     """
     Dış kırpımları çalışma ölçeğine küçültür (eritrosit BLAST_RBC_PX), renk normalize eder, merkez hücreyi ayırır ve
     öznitelik çıkarır.
 
     Parametreler:
         items: external_items öğeleri.
+        version: Maske sürümü ("v1" Adım 11, "v2" Adım 12).
 
     Döndürür:
         Satırlar.
@@ -978,7 +983,7 @@ def external_chunk(items: list[tuple[str, str, Path, float]]) -> list[dict]:
             rgb = cv2.resize(rgb, (round(rgb.shape[1] * s), round(rgb.shape[0] * s)), interpolation=cv2.INTER_AREA)
         rgb = normalize_color(rgb, np.ones(rgb.shape[:2], bool))
         rbc = native * s
-        seg = segment_center(rgb, rbc)
+        seg = segment_center(rgb, rbc, version=version)
         base = {"kume": name, "id": image_id, "olcek": s, "eritrosit_px": rbc}
         rows.append({**base, "meta_yc_cekirdek_yok": seg is None, **(blast_features(rgb, seg, rbc) if seg else {})})
     return rows

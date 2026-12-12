@@ -1,0 +1,12 @@
+madde,tanim
+ana ölçü,"LA TRAIN 31 ALL/AML hastasında hasta düzeyi dengeli doğruluk, İÇ İÇE CV: dış döngü Adım 10 la_cv_katlari.csv 5 hasta katı; iç döngü dış eğitim hastalarının kalan 4 katı. Dış katların hasta tanıları birleştirilerek tek değer (31 hasta)."
+adaylar,"hücre düzeyi: a (iki aşama, Adım 11 birinci aşaması), b (yc_sekil_*, 14), c (şekil + sitoplazma, 59), d (iki aşama, birinci aşama etiket sınıfı × blast/blast dışı grup dengeli), e_b (b + d olasılıkları), e_c (c + d olasılıkları); ikinci aşama / sınıflandırıcı hepsinde lojistik regresyon (C = 1, sınıf dengeli; Adım 11 seçimi)"
+birleştirmeler,"ort (ortalama P(ALL)), cogunluk (P > 0.5 oranı), log (ortalama logit, [0.01, 0.99] kırpma), kesik (%20 kesik ortalama), guvenli (|P − 0.5| ağırlıklı ortalama), goruntu (görüntü ortalamalarının ortalaması); karar eşiği sabit 0.5 (log için 0), eşik ayarı yok"
+iç seçim,"her dış katta, 6 aday × 6 birleştirme içinden iç katların birleşik hasta düzeyi dengeli doğruluğu en yüksek olan; fark < 0.001 ise hasta düzeyi AUC (birleştirilmiş skor) yüksek olan; o da eşitse sadelik: aday b < c < a < d < e_b < e_c, birleştirme ort < cogunluk < log < kesik < guvenli < goruntu"
+seçilen yapılandırma,aynı kural 31 hastanın 5 katlı CV'sine (sabit yapılandırma) uygulanır; iç içe CV değeri bu seçim sürecinin tarafsız tahminidir
+öznitelik sürümü,"ana analiz v2 (gözle kontrol edilip düzeltilmiş sitoplazma maskesi). Düzeltme 30 blastlık maske kontrolüne göre ve hiçbir CV sonucuna bakılmadan belirlendi; v1 (Adım 11 maskesi) yalnızca düzeltmenin etkisini göstermek için aynı düzenle raporlanır, seçimde kullanılmaz"
+güven aralığı,"hasta bootstrap %95 (yüzdelik), 2000 tekrar, hastalar tanı içinde yerine koyarak çekilir"
+hedef,"iç içe CV hasta düzeyi dengeli doğruluk ≥ 0.8; sağlanıp sağlanmadığı raporlanır, seçimi değiştirmez"
+LA TEST,"seçimde KULLANILMAZ. Adım 10 (v4) ve Adım 11'de iki kez kullanıldı; seçilen tek yapılandırma için yalnızca bilgi amaçlı, bir kez (üçüncü kullanım) raporlanır"
+kayıt,"seçilen yapılandırma LA TRAIN'in tamamıyla eğitilip models/blast_tipi_v1 olarak kaydedilir (varsayılan model DEĞİL, arayüze eklenmez)"
+kayıt zamanı,2026-12-12 16:53:33

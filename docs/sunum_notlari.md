@@ -2878,3 +2878,316 @@ Blood Cell Images," J Clin Lab Anal 2017;31(2):e22024, doi:10.1002/jcla.22024.**
 ![Deney sonuçları](../outputs/blast_tipi/deney_sonuclari.png)
 ![Öznitelik önemi](../outputs/blast_tipi/oznitelik_onemi.png)
 ![LA TEST](../outputs/blast_tipi/la_test.png)
+
+## Adım 12 — Hasta düzeyinde tanı
+
+### 12.1 Neden gerekti, ne yapıldı
+
+Klinikte ALL/AML tanısı tek bir hücreden konmaz; hastanın bütün blastlarına bakılır. Adım 11'de tek blastın tipi LA-CV'de
+0.643 dengeli doğrulukla ayrılabildi. Bu adımda hücre olasılıkları hasta (ve görüntü) düzeyinde birleştirildi. Hedef,
+LA'da hasta düzeyi dengeli doğruluğun **≥ 0.80** olmasıydı.
+
+Yapılanlar (`src/patient_level.py`):
+1. Sitoplazma maskesi 30 rastgele blastta gözle denetlendi ve düzeltildi (v2). Tüm LA hücrelerinin öznitelikleri yeniden
+   çıkarıldı.
+2. Altı hücre düzeyi aday ve altı birleştirme yöntemi **iç içe hasta gruplu CV** ile değerlendirildi.
+3. Seçilen yapılandırma için blast sayısı eğrisi çıkarıldı. LA TEST'te (üçüncü kullanım) ve dış verilerde yalnızca bilgi
+   amaçlı raporlandı. Model `blast_tipi_v1` olarak kaydedildi.
+
+### 12.2 Sitoplazma maskesinin gözle denetimi ve düzeltmesi
+
+Adım 11'in öznitelik öneminde en ayırt edici sinyallerden biri sitoplazma miktarıydı (bol → AML). Bu yüzden önce
+sitoplazma ölçümünün kalitesi denetlendi.
+
+- **Örneklem:** LA TRAIN'den 15 lenfoblast + 15 miyeloblast (tohum RANDOM_STATE + 12). Figürler
+  `data/processed/hasta_tani/maske_kontrol_v1.png` ve `maske_kontrol_v2.png` (LA görüntüsü içerir, git dışı).
+  Hücre başına değerlendirme: `outputs/hasta_tani/maske_denetimi.csv`.
+- **v1 (Adım 11) hataları:**
+
+  | Değerlendirme | v1 | v2 |
+  |---|---:|---:|
+  | Doğru | 15 | **24** |
+  | Komşu eritrosite / hücreye taşma | 9 | 2 (kısmen) |
+  | Küçük çıkıntı | 4 | 0 |
+  | Çekirdek hatası (kapsam dışı) | 2 | 2 |
+  | Eksik sitoplazma (yeni) | 0 | 2 |
+
+- **Hata biçimi:** Sitoplazma, bitişik eritrositlere ya da komşu hücreye dar bir "lob" olarak taşıyor. Taşmaların çoğu
+  uzman kutusunun dışına ya da köşesine uzanıyor. Çekirdek merkezinden bakıldığında 15–100° genişlikteler.
+- **Düzeltme (v2; `blast_features.segment_box(version="v2")` ve `refine_cell`):**
+  1. Hücre sınırı olarak kutunun iç elipsi, ölçek 1.0 (v1'de 1.15). LA kutuları blastı sıkı çevreliyor; 1.15'in payı
+     nötrofil ve kenar hücreleri içindi.
+  2. Çekirdek merkezinden 360 ışında sitoplazma kalınlığı w(θ) ölçülür. w'ye dairesel gri-ton açma uygulanır (pencere
+     90°). Açılmış profili 0.1·d'den (≈3 px) fazla aşan kalınlık kesilir. Maske hiçbir yerde büyümez.
+- **Denenen ve bırakılan biçimler:**
+  - Toleranssız açma doğal kalınlık dalgalanmasını da tıraşladı; 30 blastta sitoplazma alanı ~%30 düştü.
+  - 120° dairesel medyan süzgeci 70–100°'lik eritrosit loblarını silemedi (medyan lobun içinde kalıyor).
+- **Etkisi:** Çekirdek maskesi değişmedi, dolayısıyla hücre kümesi v1 ile birebir aynı. Hücrelerin %92'sinde hücre
+  maskesi daraldı. Tüm LA hücrelerinde sitoplazma alanı medyanı 0.64 → 0.43 d², hücre dairesellik medyanı 0.78 → 0.82.
+  v2 seçimden önce, hiçbir CV sonucuna bakılmadan sabitlendi.
+- Dış verilerde (uzman kutusu yok) yalnızca açısal düzeltme uygulandı (`segment_center(version="v2")`).
+
+### 12.3 Adaylar, birleştirmeler ve iç içe CV
+
+**Hücre düzeyi adaylar** (hepsinde ikinci aşama / sınıflandırıcı lojistik regresyon, C = 1, sınıf dengeli):
+
+| Aday | Girdi |
+|---|---|
+| (a) | İki aşama (Adım 11 seçimi): 7 morfolojik etiketin HGB ile tahmini (8 olasılık) → LR |
+| (b) | Yalnız şekil öznitelikleri `yc_sekil_*` (14). Adım 11'in ablasyonunda keşif olarak 0.696 çıkmıştı; burada önceden kayıtlı aday |
+| (c) | Şekil + sitoplazma (59): N/C, bazofili, sitoplazma rengi ve farkları, sitoplazma dokusu |
+| (d) | İki aşama, iyileştirilmiş birinci aşama: etiket sınıfı dengesi × blast / blast dışı grup dengesi |
+| (e_b), (e_c) | (b) ya da (c) + (d)'nin 8 olasılığı |
+
+(d) hakkında bir not: Adım 11'in birinci aşaması zaten tüm LA TRAIN hücreleriyle (blast + normal, CLL/CML hastaları dahil)
+ve sınıf dengeli ağırlıkla eğitilmişti. Bu nedenle iyileştirme olarak tek bir değişiklik eklendi. Etiketli hücrelerin
+~%43'ü blast dışı olduğu ve model test zamanında yalnızca blastlara uygulandığı için iki grubun toplam ağırlığı
+eşitlendi. Grup içinde de etiket sınıfları dengelendi.
+
+**Birleştirmeler** (hücre P(ALL) → hasta skoru; karar eşiği sabit 0.5, ayar yok):
+
+| Kod | Yöntem |
+|---|---|
+| ort | Ortalama olasılık |
+| cogunluk | Çoğunluk oyu (P > 0.5 oranı; eşitlikte ortalama) |
+| log | Log-olasılık toplamı (ortalama logit; naive Bayes, eşit önsel; P [0.01, 0.99]'a kırpılır) |
+| kesik | %20 kesik ortalama |
+| guvenli | Güvenli hücrelere ağırlıklı ortalama (ağırlık |P − 0.5|) |
+| goruntu | Önce her görüntünün blast ortalaması, sonra görüntülerin ortalaması |
+
+**İç içe CV:**
+- Dış döngü Adım 10'un 5 hasta katı (`la_cv_katlari.csv`). İç döngü, dış eğitim hastalarının kalan 4 katı.
+- Her dış katta 6 aday × 6 birleştirme iç katlarda değerlendirilir ve biri seçilir. Seçilen, dış eğitimle yeniden
+  eğitilip dış katın hastalarını tanılar.
+- Ana ölçü: dış katların 31 hasta tanısının birleşik dengeli doğruluğu.
+
+**İki aşamalı adaylarda sızıntısız birinci aşama ("banka"):**
+- Her model, eğitimden çıkarılan kat kümesi S ile tanımlanır: 5 tek kat + 10 kat çifti. Model yalnızca S'deki
+  hastaların blastlarını tahmin eder.
+- Dış kat k içinde, kat m'deki bir blastın girdisi her rolde S = {k, m} modelinden gelir (dış katın kendisi için
+  S = {k}). Böylece dış doğrulama hastaları hiçbir aşamada görülmez.
+- Bilinen tek yaklaşıklık iç döngüde: iç eğitim blastlarının girdisi, iç doğrulama katını görmüş olabilecek {k, m}
+  modelinden gelir. Bu yalnızca iç seçimi etkiler, dış değerlendirmeye girmez. Tam düzen 10 model daha (~1 saat)
+  isterdi.
+
+**Ön kayıtlı kural** (`outputs/hasta_tani/secim_kurali.csv`, 16:53'te, deneylerden ÖNCE yazıldı):
+- Seçim: iç katların birleşik hasta dengeli doğruluğu en yüksek olan.
+- Eşitlik (< 0.001) bozma sırası: hasta düzeyi AUC, sonra sadelik (aday b < c < a < d < e_b < e_c; birleştirme
+  ort < cogunluk < log < kesik < guvenli < goruntu).
+- Son yapılandırma: aynı kural 31 hastanın 5 katlı CV'sine uygulanır.
+- Ana analiz v2; v1 yalnızca düzeltmenin etkisini göstermek için.
+- LA TEST seçimde yok.
+
+### 12.4 Sonuçlar (LA TRAIN, 31 hasta: 15 ALL, 16 AML)
+
+**Ana ölçü: iç içe CV (v2) hasta düzeyi dengeli doğruluk 0.871 [0.740–0.969], 27/31 hasta. Hedef (≥ 0.80) sağlandı.**
+
+| | Hasta dengeli doğ. [%95 GA] | Doğru hasta |
+|---|---:|---:|
+| Adım 11 seçilen (d + LR, çoğunluk oyu; seçim hücre düzeyinde) | 0.769 | 24/31 |
+| İç içe CV, v1 (Adım 11 maskesi) | 0.838 [0.706–0.938] | 26/31 |
+| **İç içe CV, v2 (ana ölçü)** | **0.871 [0.740–0.969]** | **27/31** |
+| Seçilen (b × goruntu), sabit 5 katlı CV | 0.871 [0.744–0.969] | 27/31 |
+
+- **İç seçimler (v2):** 5 dış katın 4'ünde (b) seçildi (birleştirme ort, cogunluk, goruntu, cogunluk), birinde
+  (e_b) × kesik. Seçim kararlı: hep şekil öznitelikleri.
+- **Yanlış tanılanan 4 hasta (v2 iç içe):**
+  - Hasta 44: AML, 265 blast, skor 0.57 → ALL.
+  - Hasta 24: APML, skor 0.52 → ALL. Promiyelositik AML morfolojisi farklı.
+  - Hasta 41: ALL, 81 blast → AML.
+  - Hasta 10: ALL, 18 blast → AML.
+- **Seçilen yapılandırma:** (b) yalnız şekil × görüntü ortalamalarının ortalaması.
+  - Beş birleştirme hasta düzeyinde 0.871'de eşitlendi; eşitliği hasta AUC'si bozdu (goruntu 0.925, cogunluk 0.921,
+    ort 0.896).
+  - Hücre düzeyinde dengeli doğruluk 0.696 [0.610–0.776], AUC 0.737. Görüntü düzeyinde 0.747 (1 089 görüntü).
+  - ALL hastalarının 13/15'i, AML hastalarının 14/16'sı doğru.
+
+**Tüm aday × birleştirme tablosu (v2, sabit 5 katlı CV; tam tablo GA'larla `sonuc_tablosu_v2.csv`):**
+
+| Aday | Hücre | ort | cogunluk | log | kesik | guvenli | goruntu |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| (a) İki aşama (Adım 11) | 0.648 | 0.804 | 0.835 | 0.771 | 0.804 | 0.771 | 0.769 |
+| **(b) Yalnız şekil** | **0.696** | 0.871 | 0.871 | 0.871 | 0.871 | 0.838 | **0.871** |
+| (c) Şekil + sitoplazma | 0.577 | 0.771 | 0.771 | 0.771 | 0.802 | 0.771 | 0.673 |
+| (d) İki aşama, iyileştirilmiş | 0.641 | 0.740 | 0.802 | 0.740 | 0.771 | 0.740 | 0.769 |
+| (e_b) (b) + (d) | 0.664 | 0.804 | 0.838 | 0.804 | 0.838 | 0.804 | 0.835 |
+| (e_c) (c) + (d) | 0.564 | 0.735 | 0.735 | 0.735 | 0.735 | 0.735 | 0.704 |
+
+Yorum:
+- **Birleştirme hücre düzeyindeki hatayı büyük ölçüde siliyor:** hücrede 0.70 olan (b) hastada 0.87.
+  Birleştirme yöntemleri arasında fark küçük. Güvenli ağırlıklı ortalama tek başına en zayıflardan; çok emin
+  ama yanlış hücreler ağırlık kazanıyor.
+- **Sitoplazma öznitelikleri şekle eklenince hem hücrede hem hastada kötüleşiyor** ((c) < (b), (e_c) < (e_b)). 45
+  sitoplazma özniteliği 31 hastalık eğitimde gürültü ve aşırı uyum getiriyor. Sitoplazma miktarı tek değişkenli olarak
+  ayırt edici, ama şekil kümesinde (hücre alanı, çekirdek alanı) zaten dolaylı olarak var.
+- **İki aşamalı model (Adım 11 seçimi) hasta düzeyinde (b)'nin gerisinde kalıyor.** Birinci aşama blastlarda zayıf
+  (aşağıda); ikinci aşamaya taşıdığı bilgi şekil özniteliklerinden azdır.
+
+**Birinci aşama: etiket tahmin doğruluğu (v2, blastlarda dengeli doğruluk, 5 kat ortalaması;
+`etiket_tahmini_v2_<a|d>.csv`, tüm hücreler sütunu da dosyada):**
+
+| Etiket | (a) Adım 11 | (d) iyileştirilmiş | Blastlarda çoğunluk payı |
+|---|---:|---:|---:|
+| cell_size (3 sınıf) | 0.488 | 0.476 | 0.75 |
+| nuclear_chromatin | 0.507 | 0.498 | 0.94 |
+| nuclear_shape | 0.546 | 0.529 | 0.97 |
+| nucleolus | 0.613 | 0.616 | 0.65 |
+| cytoplasm | 0.730 | 0.722 | 0.66 |
+| cytoplasmic_basophilia | 0.610 | 0.614 | 0.64 |
+| cytoplasmic_vacuoles | 0.503 | 0.502 | 0.99 |
+
+- Grup dengesi etiket tahminini iyileştirmedi (fark ±0.02, kat std'si 0.03–0.12 içinde).
+- Blastlarda kromatin, çekirdek şekli ve vakuol neredeyse tek değerli (çoğunluk payı 0.94–0.99). Bu etiketler blastlar
+  arasında öğrenilecek çeşitlilik taşımıyor. Asıl bilgi `cytoplasm` (0.72–0.73), `nucleolus` ve `basophilia`
+  (~0.61) etiketlerinde.
+
+### 12.5 Blast sayısı eğrisi
+
+Seçilen yapılandırmanın sabit CV katlar dışı olasılıklarıyla, her hastadan n blast rastgele seçildi (200 tekrar; az
+blastlı hastada hepsi). `blast_sayisi_egrisi.csv`:
+
+| n blast | 1 | 2 | 3 | 5 | 7 | 10 | 15 | 20 | 30 | 50 | tümü |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| (b) × goruntu | 0.73 | 0.76 | 0.78 | 0.80 | 0.82 | 0.83 | 0.84 | 0.85 | 0.86 | 0.86 | 0.87 |
+| (a) Adım 11 × goruntu | 0.68 | 0.73 | 0.75 | 0.76 | 0.78 | 0.79 | 0.80 | 0.79 | 0.79 | 0.78 | 0.77 |
+
+- **Hedef 0.80'e ~5 blastta ulaşılıyor**, ~20–30 blastta eğri doyuyor. Klinikte 100–200 hücrelik diferansiyel sayımla
+  uyumlu bir ölçek: birkaç blast tip için yeterli bilgi vermiyor, onlarca blast veriyor.
+- Kalan hata hasta düzeyinde sistematik; daha çok blast onu düzeltmiyor (hasta 44 gibi blastları ALL'a benzeyen AML
+  hastaları).
+- Bant yalnızca örnekleme değişkenliğidir; hasta örnekleminin belirsizliği (GA 0.74–0.97) bunun üstüne eklenir.
+
+### 12.6 Sitoplazma düzeltmesinin etkisi
+
+| | v1 | v2 |
+|---|---:|---:|
+| Maske denetimi (30 blast, doğru) | 15 | 24 |
+| İç içe CV hasta dengeli doğruluk | 0.838 [0.706–0.938] | **0.871 [0.740–0.969]** |
+| (c) şekil + sitoplazma, hücre | 0.585 | 0.577 |
+| (c) şekil + sitoplazma, hasta (goruntu) | 0.735 | 0.673 |
+| (a) iki aşama, hücre | 0.656 | 0.648 |
+| (b) yalnız şekil, hücre / hasta | 0.696 / 0.871 | 0.696 / 0.871 |
+
+- Maske ölçüm olarak belirgin biçimde iyileşti, ama **sınıflandırmaya etkisi küçük ve tutarsız**.
+  - İç içe değer 0.838'den 0.871'e çıktı. Fark tek hastadır (26 → 27) ve aralıklar büyük ölçüde örtüşüyor.
+  - Sitoplazma öznitelikli adaylar hücre düzeyinde 0.01 kadar düştü.
+- (b)'nin v1 ve v2 özet değerleri aynı. Bu bir kopya hatası değil: hücre şekli öznitelikleri hücrelerin %92'sinde değişti,
+  hücre olasılıkları 0.21'e kadar farklı. Kaba ölçekte (31 hasta, iki ondalık) aynı sonuca düştüler.
+- Sonuç: sitoplazma bilgisinin sınıflandırmaya katkısının sınırı maske kalitesi değil. Sitoplazma miktarı, hücre ve
+  çekirdek boyutuyla güçlü biçimde ilişkili; şekil kümesi bu bilgiyi zaten taşıyor.
+
+### 12.7 LA TEST (üçüncü kullanım, yalnızca bilgi amaçlı)
+
+LA TEST seçimde kullanılmadı. Seçilen tek yapılandırma LA TRAIN'in tamamıyla eğitildi ve bir kez değerlendirildi
+(`la_test_sonuc.csv`). Bu, LA TEST'in **üçüncü** kullanımı: Adım 10'da v4, Adım 11'de seçilen için kullanılmıştı.
+Önceki iki kullanım tasarımı etkilemiş olabileceği için bu değer bağımsız bir test sayılmamalı.
+
+| | Değer [%95 GA] |
+|---|---:|
+| Hasta dengeli doğruluk (9 hasta: 4 ALL, 5 AML/APML) | 0.750 [0.50–1.00], 7/9 |
+| Hücre dengeli doğruluk (428 blast) | 0.722 [0.572–0.835], AUC 0.797 |
+| Adım 11 (aynı test, hücre / hasta) | 0.650 / 6/9 |
+
+- 5 AML/APML hastasının hepsi doğru.
+- 4 ALL hastasının 2'si (6 ve 18) AML tanılandı. Skorları 0.46 ve 0.37, yani eşiğe yakın.
+
+### 12.8 Dış tipleme (bilgi amaçlı; başka laboratuvar, model görmedi)
+
+| Küme | Birim | n | Doğru oranı |
+|---|---|---:|---:|
+| ALL-IDB1 ALL (.xyc blastları) | hücre | 330 | 0.43 |
+| ALL-IDB1 ALL | yayma (hasta vekili) | 48 | 0.31 |
+| ALL-IDB2 ALL | hücre | 130 | 0.26 |
+| ALL-IDB2 ALL | sözde hasta (10 / 30 rastgele hücre) | 1000 | 0.00 / 0.00 |
+| Münih MYO (miyeloblast) | hücre | 1000 | 0.95 |
+| Münih MYO | sözde hasta (5–66 rastgele hücre) | 1000 | 1.00 |
+
+- **ALL-IDB1:** 49 ALL yaymasındaki 510 .xyc blastı doğal ölçekte işlendi (eritrosit tahmini 49 yaymada güvenilir;
+  62–90 px, medyan 67).
+  - Kalabalık yaymalarda bitişik blastların çekirdekleri birleşiyor (gözle kontrol: Im001_1). Çekirdeği 3·d'lik
+    kırpımın kenarına değen 180 blast dışlandı; 330 blast kullanıldı.
+  - Bir yaymada hiç kullanılabilir blast kalmadı, geriye 48 yayma kaldı. Yayma başına medyan 6 blast.
+  - ALL-IDB'de hasta kimliği yok. Yayma içi kopya grubu (`idb1_ic_grup`) ALL yaymalarında tekil olduğu için grup
+    düzeyi yayma düzeyiyle aynı.
+- **Münih:** hasta kimliği yok. n rastgele hücrelik "sözde hastalar" (1000 tekrar) kullanıldı.
+- **Yorum:** Adım 11'deki kayma burada da var. Başka laboratuvarda model AML'ye kayıyor: ALL-IDB'nin hücrelerinin
+  çoğunu AML tipliyor, Münih miyeloblastlarını doğru tipliyor.
+  - Hasta düzeyi birleştirme bu sistematik yanlılığı büyütüyor: hücrede %26 ALL diyen model 10 hücrelik sözde
+    hastaların hiçbirine ALL demiyor. Birleştirme rastgele hatayı siler, yanlılığı silmez.
+  - Şekil öznitelikleri (alanlar d²'ye göre) ölçek tahminine ve laboratuvarın hazırlama/boyama farkına duyarlı.
+    Çekirdek alanı medyanı (d² cinsinden): LA ALL blastları 1.48, LA AML blastları 1.94, ALL-IDB1 ALL blastları 1.96,
+    ALL-IDB2 ALL 2.39. Başka laboratuvarın lenfoblastları LA'nın miyeloblastları kadar büyük ölçülüyor, bu da AML
+    yönüne itiyor.
+  - Hasta düzeyi tanı yalnızca LA laboratuvarı için geçerli.
+
+### 12.9 Kayıt: `blast_tipi_v1`
+
+- `models/blast_tipi_v1.joblib` (+ `.json` meta veri; models/ repoya eklenmez). İçerik: `PatientBlastModel`
+  (aday b, birleştirme goruntu, v2 maskesi, 14 şekil özniteliği, LR). `cell_proba` hücre P(ALL) verir; `diagnose`
+  hasta / görüntü tanısını verir.
+- **Varsayılan model değişmedi, arayüze eklenmedi.**
+- **Arayüze ekleme önerisi (yapılmadı):** Analiz sayfasında v4 bir görüntüdeki hücreleri ALL/AML (anormal) dediğinde,
+  bu hücrelerin `blast_tipi_v1` P(ALL)'ı görüntü düzeyinde birleştirilip "baskın tip (deneysel)" olarak gösterilebilir.
+  Önkoşullar ve uyarılar:
+  - Model uzman kutularındaki blastlarla, eritrosit 30 px ölçeğinde eğitildi. Arayüz K-means çekirdeklerini ve görüntü
+    başına eritrosit tahminini kullanır; bu yolun doğruluğu ölçülmedi.
+  - Başka laboratuvarlarda AML'ye kayıyor (12.8).
+  - Bu yüzden yalnızca LA benzeri görüntüler için ve "araştırma" etiketiyle gösterilmeli.
+
+### 12.10 Süreler (WSL, n_jobs = 4)
+
+| Bölüm | Süre |
+|---|---:|
+| maske (30 blast, v1 + v2; 4 deneme) | 4 × 9 sn |
+| hucre (v2, 10 116 kutu) | 2.9 dk |
+| banka (v1, v2 × a, d; her biri 15 küme × 7 etiket) | 4 × ~10 dk |
+| deney (v1, v2; iç içe CV + tablo + bootstrap) | 2 × 13 sn |
+| son (eğri, son model, LA TEST, dış öznitelikler 1 179 görüntü) | 3.9 dk |
+| gorseller | 3 sn |
+| **Toplam** | **~50 dk** |
+
+### 12.11 Kısıtlar
+
+- 31 eğitim hastası. Hasta düzeyi güven aralığı geniş (0.74–0.97). İç içe CV'de yanlış tanılanan bir hasta
+  sonucu ~0.03 oynatıyor.
+- LA TEST üçüncü kez kullanıldı ve yalnızca 9 hastası var; bağımsız test sayılmamalı.
+- Tek laboratuvar: dış verilerde model AML'ye kayıyor ve hasta düzeyi birleştirme bu yanlılığı büyütüyor.
+- Uzman kutuları kullanıldı. Pipeline'ın kendi segmentasyonuyla hasta düzeyi başarı ölçülmedi.
+- Seçilen model "yalnız şekil" modeli. Hücre ve çekirdek boyutları (d'ye göre) eritrosit ölçek tahminine bağlı; ölçek
+  hatası doğrudan tip kaymasına dönüşür.
+- İç döngüde birinci aşama için küçük bir yaklaşıklık var (12.3). Seçilen aday (b) birinci aşama kullanmadığı için
+  sonucu etkilemiyor.
+
+### 12.12 Sunumda vurgulanacaklar
+
+- Tanı hasta düzeyinde konunca tablo değişiyor: hücrede 0.70 olan şekil modeli, hastada iç içe CV ile **0.87
+  [0.74–0.97]**, 27/31 hasta. Hedef 0.80 sağlandı.
+- ~5 blast 0.80'e, ~20–30 blast doyuma yetiyor.
+- En basit aday kazandı: 14 şekil özniteliği + LR. Sitoplazma öznitelikleri ve iki aşamalı model hasta düzeyinde
+  katkı vermedi.
+- Sitoplazma maskesi gözle denetlenip düzeltildi (doğru maske 15/30 → 24/30). Ölçüm iyileşti, sınıflandırma çok az
+  değişti.
+- LA TEST (3. kullanım, bilgi): 7/9 hasta. Başka laboratuvarda AML'ye kayma sürüyor; hasta düzeyi tanı LA laboratuvarı
+  için geçerli.
+- Grafikler:
+  - `outputs/hasta_tani/ozet.png`
+  - `outputs/hasta_tani/sonuc_tablosu_v2.png`
+  - `outputs/hasta_tani/blast_sayisi_egrisi.png`
+  - `outputs/hasta_tani/sitoplazma_etkisi.png`
+  - `outputs/hasta_tani/etiket_tahmini.png`
+- Komutlar:
+  ```bash
+  python -m src.patient_level maske                 # 30 blastta v1 / v2 maske kontrolü (git dışı figür)
+  python -m src.patient_level kural                 # ön kayıtlı kural, deneylerden ÖNCE
+  python -m src.patient_level hucre                 # v2 öznitelikleri
+  python -m src.patient_level banka v2 a,d && python -m src.patient_level banka v1 a,d
+  python -m src.patient_level deney v2 && python -m src.patient_level deney v1
+  python -m src.patient_level son v2                # LA TEST üçüncü ve son kez; blast_tipi_v1
+  python -m src.patient_level gorseller
+  ```
+
+![Hasta düzeyi özet](../outputs/hasta_tani/ozet.png)
+![Aday × birleştirme](../outputs/hasta_tani/sonuc_tablosu_v2.png)
+![Blast sayısı eğrisi](../outputs/hasta_tani/blast_sayisi_egrisi.png)
+![Sitoplazma düzeltmesinin etkisi](../outputs/hasta_tani/sitoplazma_etkisi.png)
+![Birinci aşama etiket tahmini](../outputs/hasta_tani/etiket_tahmini.png)

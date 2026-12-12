@@ -1,0 +1,38 @@
+{
+  "model": "blast_tipi_v1",
+  "aday": "b",
+  "aday_ad": "(b) Yalnız şekil öznitelikleri",
+  "birlestirme": "goruntu",
+  "birlestirme_ad": "Görüntü ortalamalarının ortalaması",
+  "esik": 0.5,
+  "surum": "v2",
+  "girdi": "yüksek çözünürlüklü öznitelikler (src.blast_features, v2 maskesi; eritrosit 30 px)",
+  "oznitelikler": [
+    "yc_sekil_cekirdek_alan",
+    "yc_sekil_cekirdek_cevre",
+    "yc_sekil_cekirdek_dairesellik",
+    "yc_sekil_cekirdek_eksantrisite",
+    "yc_sekil_cekirdek_solidity",
+    "yc_sekil_cekirdek_girinti_max",
+    "yc_sekil_cekirdek_girinti_sayi",
+    "yc_sekil_hucre_alan",
+    "yc_sekil_hucre_dairesellik",
+    "yc_sekil_hucre_eksantrisite",
+    "yc_sekil_cekirdek_konveksite",
+    "yc_sekil_cekirdek_cukur_derinligi",
+    "yc_sekil_cekirdek_yaricap_cv",
+    "yc_sekil_cekirdek_fourier_yuksek"
+  ],
+  "birinci_asama": null,
+  "birinci_asama_oznitelikleri": [],
+  "ic_ice_cv_hasta_dengeli": 0.8708333333333333,
+  "ic_ice_cv_ga": [
+    0.7395833333333333,
+    0.96875
+  ],
+  "sabit_cv_hasta_dengeli": 0.8708333333333333,
+  "la_test_hasta_dengeli_bilgi": 0.75,
+  "kullanim": "blast olduğu bilinen hücrelerin (ör. v4'ün ALL/AML dediği) P(ALL)'ı; hasta / görüntü tanısı PatientBlastModel.diagnose ile birleştirilir",
+  "varsayilan_model_degil": true,
+  "arayuzde_yok": true
+}

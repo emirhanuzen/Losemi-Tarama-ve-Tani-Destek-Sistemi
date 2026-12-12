@@ -439,6 +439,41 @@ deneylerden önce yazıldı.
 
 ![Blast tipi deneyleri](outputs/blast_tipi/deney_sonuclari.png)
 
+### Hasta düzeyinde ALL/AML tanısı
+
+Klinikte tanı tek hücreden değil, hastanın tüm blastlarından konur. Adım 12'de blast olasılıkları hasta (ve görüntü)
+düzeyinde birleştirildi. Değerlendirme LA TRAIN'in 31 hastasında (15 ALL, 16 AML) hasta gruplu **iç içe CV** ile yapıldı.
+Aday ve birleştirme seçimi yalnızca iç döngüde yapıldı; seçim kuralı deneylerden önce yazıldı.
+
+- **Adaylar:** 6 hücre düzeyi aday (iki aşamalı morfolojik model, yalnız şekil, şekil + sitoplazma, birleşimler; hepsi
+  lojistik regresyon).
+- **Birleştirmeler:** 6 yöntem (ortalama, çoğunluk oyu, log-olasılık toplamı, kesik ortalama, güvenli hücrelere
+  ağırlıklı ortalama, görüntü ortalamaları).
+- **Sitoplazma maskesi** 30 blastta gözle denetlendi. Komşu eritrosite taşmalar açısal kalınlık profiliyle düzeltildi;
+  doğru maske 15/30'dan 24/30'a çıktı.
+
+| | Hasta düzeyi dengeli doğ. [%95 GA] | Doğru hasta |
+|---|---:|---:|
+| Adım 11 seçilen (iki aşama, çoğunluk oyu) | 0.769 | 24/31 |
+| İç içe CV, Adım 11 maskesi | 0.838 [0.706–0.938] | 26/31 |
+| **İç içe CV, düzeltilmiş maske (ana ölçü)** | **0.871 [0.740–0.969]** | **27/31** |
+| LA TEST, 9 hasta (3. kullanım, bilgi amaçlı) | 0.750 [0.50–1.00] | 7/9 |
+
+- **Hedef (≥ 0.80) sağlandı.** Seçilen yapılandırma en basit aday oldu: 14 şekil özniteliği + LR, birleştirme görüntü
+  ortalamaları. Hücrede 0.70 olan doğruluk hastada 0.87'ye çıkıyor.
+- **Blast sayısı:** ~5 blastla 0.80'e ulaşılıyor, eğri ~20–30 blastta doyuyor.
+- **Sitoplazma öznitelikleri ve iki aşamalı model** hasta düzeyinde katkı vermedi. Maske düzeltmesi ölçümü iyileştirdi,
+  sınıflandırmayı az değiştirdi.
+- **Başka laboratuvarda AML'ye kayma sürüyor:**
+  - ALL-IDB1 yaymalarının yalnızca %31'i ALL tanılandı. Münih miyeloblast kümeleri ise %100 AML.
+  - Birleştirme rastgele hatayı siliyor ama sistematik yanlılığı büyütüyor.
+  - Hasta düzeyi tanı yalnızca LA laboratuvarı için geçerli.
+- **Kayıt:** model `models/blast_tipi_v1` olarak kaydedildi. Varsayılan model DEĞİL, arayüze eklenmedi.
+- Ayrıntılar: `docs/sunum_notlari.md` (Adım 12) ve `outputs/hasta_tani/`.
+
+![Hasta düzeyi özet](outputs/hasta_tani/ozet.png)
+![Blast sayısı eğrisi](outputs/hasta_tani/blast_sayisi_egrisi.png)
+
 ## Kısıtlar ve ileride yapılacaklar
 
 **Kısıtlar**
@@ -457,6 +492,9 @@ deneylerden önce yazıldı.
 - **ALL/AML blast ayrımı sınırlı.** Aynı laboratuvar içinde, yüksek çözünürlüklü ve iki aşamalı morfolojik modelle bile
   dengeli doğruluk ~0.65 ve güven aralığı şansa iniyor. Başka laboratuvarda model AML'ye kayıyor
   ([blast ayrımı](#allaml-blast-ayrımı-yüksek-çözünürlük-ve-iki-aşamalı-morfolojik-model)).
+- **Hasta düzeyi tanı tek laboratuvarda doğrulandı.** LA'da iç içe CV ile 0.87, ama 31 hastayla güven aralığı geniş
+  (0.74–0.97). Başka laboratuvarda birleştirme AML yönündeki kaymayı büyütüyor
+  ([hasta düzeyinde tanı](#hasta-düzeyinde-allaml-tanısı)).
 - **Kalan sızıntı ölçülemez.** "Kaynağı bilinmiyor" ALL-IDB'de bulunamadı demektir. Kaynak tespitinin ve kopya
   tespitinin kaçırdığı türevler hâlâ farklı gruplarda olabilir.
 - **Görüntü tipi dağılımı.** Normal sınıfta yakın çekim yok, AML'de çok az (test setinde 1 görüntü). Yakın çekimlerde
@@ -546,6 +584,12 @@ python -m src.blast_type hucre && python -m src.blast_type kontrol   # doğal ç
 python -m src.blast_type kural && python -m src.blast_type deney     # ön kayıtlı kural, LA-CV deneyleri (~83 dk)
 python -m src.blast_type onem && python -m src.blast_type son        # öznitelik önemi; LA TEST bir kez, dış tipleme
 python -m src.blast_type gorseller
+# Hasta düzeyinde tanı (outputs/hasta_tani/; LeukemiaAttri gerekir; kural deneylerden ÖNCE)
+python -m src.patient_level maske && python -m src.patient_level kural   # maske kontrolü (git dışı), ön kayıtlı kural
+python -m src.patient_level hucre                                         # düzeltilmiş sitoplazma maskesiyle öznitelikler
+python -m src.patient_level banka v2 a,d && python -m src.patient_level banka v1 a,d   # birinci aşama bankası (~40 dk)
+python -m src.patient_level deney v2 && python -m src.patient_level deney v1           # iç içe CV
+python -m src.patient_level son v2 && python -m src.patient_level gorseller            # LA TEST 3. kez, blast_tipi_v1
 ```
 
 ### Arayüz
@@ -623,6 +667,7 @@ raporda kullanılan model yazar. Komut satırında: `python -m src.pipeline --go
 │   ├── leukemiaattri.py         LeukemiaAttri hücreleri, yapılandırma deneyleri, LA TEST, v4
 │   ├── blast_features.py        Doğal çözünürlükte çekirdek/hücre maskesi, N/C, nükleol, bazofili, kromatin dokusu
 │   ├── blast_type.py            ALL/AML blast tipi deneyleri, iki aşamalı morfolojik model, LA TEST
+│   ├── patient_level.py         Hasta düzeyinde ALL/AML tanısı: maske denetimi, iç içe CV, blast sayısı eğrisi
 │   ├── risk_report.py           Risk skoru, risk seviyesi, güven bayrağı ve PDF rapor
 │   ├── risk_analysis.py         Risk eşiklerinin seçimi, örnek raporlar, pipeline tutarlılık kontrolü
 │   └── pipeline.py              Uçtan uca pipeline (tek görüntü → risk ve PDF)

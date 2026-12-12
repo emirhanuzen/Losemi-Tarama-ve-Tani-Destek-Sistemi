@@ -1,0 +1,14 @@
+kume,birim,n,beklenen,dogru_orani,not,medyan_blast
+ALL-IDB1 (ALL),hücre,330,ALL,0.4303030303030303,"510 .xyc blastının 330'i kullanıldı (çekirdek yok 0, ayrılamayan küme 180); eritrosit tahmini güvenilir 49/49 yayma",
+ALL-IDB1 (ALL),yayma (görüntü),48,ALL,0.3125,hasta kimliği yok; kopya yaymalar tek grup,6.0
+ALL-IDB1 (ALL),yayma grubu (hasta vekili),48,ALL,0.3125,hasta kimliği yok; kopya yaymalar tek grup,6.0
+ALL-IDB2 ALL,hücre,130,ALL,0.26153846153846155,,
+ALL-IDB2 ALL,sözde hasta (5 rastgele hücre),1000,ALL,0.026,hasta kimliği yok; 1000 rastgele küme,
+ALL-IDB2 ALL,sözde hasta (10 rastgele hücre),1000,ALL,0.0,hasta kimliği yok; 1000 rastgele küme,
+ALL-IDB2 ALL,sözde hasta (30 rastgele hücre),1000,ALL,0.0,hasta kimliği yok; 1000 rastgele küme,
+ALL-IDB2 ALL,sözde hasta (66 rastgele hücre),1000,ALL,0.0,hasta kimliği yok; 1000 rastgele küme,
+Münih MYO,hücre,1000,AML,0.948,,
+Münih MYO,sözde hasta (5 rastgele hücre),1000,AML,1.0,hasta kimliği yok; 1000 rastgele küme,
+Münih MYO,sözde hasta (10 rastgele hücre),1000,AML,1.0,hasta kimliği yok; 1000 rastgele küme,
+Münih MYO,sözde hasta (30 rastgele hücre),1000,AML,1.0,hasta kimliği yok; 1000 rastgele küme,
+Münih MYO,sözde hasta (66 rastgele hücre),1000,AML,1.0,hasta kimliği yok; 1000 rastgele küme,
