@@ -6,6 +6,32 @@ bir tarama ve tanı destek sistemi. Sistem yalnızca klasik görüntü işleme v
 yöntemleriyle çalışır; derin öğrenme kullanılmaz. Her aşamada alternatif yöntemler ölçülerek karşılaştırılmış,
 seçimler sayısal gerekçelere dayandırılmıştır.
 
+![Analiz sayfası](docs/ekranlar/analiz_sonuc.png)
+*Tek görüntü sonucu: PDF butonlu sonuç başlığı, yarım daire risk göstergeli özet kartı, sınıf renkli hücre konturları ve hücre dağılımı halka grafiği.*
+
+## Öne çıkanlar
+
+- **4 veri kaynağı / 3 ülke:** Kaggle, ALL-IDB (İtalya), Münih (Almanya) ve LeukemiaAttri (Pakistan); dış doğrulama ve
+  laboratuvar dışarıda bırakma (LOSO) ile ölçüldü.
+- **Kaggle kilitli test, görüntü makro F1 0.967** (tüm görüntüler; hücre bulunanlarda 0.985).
+- **Hasta düzeyinde ALL/AML 0.871** (deneysel; iç içe CV, 31 hastada 27 doğru).
+- **Sızıntı tespiti ve düzeltmesi:** aynı ALL-IDB yaymasının türevleri bulundu, test seti kaynak gruplarına göre yeniden
+  ayrıldı ([ayrıntı](#sızıntı-tespiti-ve-düzeltme)).
+- **PDF rapor ve Streamlit arayüzü:** tek görüntü ve hasta modu, risk göstergesi, model seçimi.
+
+## Ekran görüntüleri
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="docs/ekranlar/analiz_hucreler.png" alt="Hücre ayrıntısı" width="100%"><br><sub>Aşama ayrıntıları → Hücreler: her çekirdeğin kırpımı, tahmin edilen sınıfı ve olasılığı.</sub></td>
+<td width="50%" valign="top"><img src="docs/ekranlar/hasta_modu.png" alt="Hasta modu" width="100%"><br><sub>Hasta modu (3 hazır örnek): birleşik hasta risk özeti, görüntü başına tablo ve hücre dağılımı.</sub></td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/ekranlar/hasta_deneysel.png" alt="Hasta modu, deneysel bölüm" width="100%"><br><sub>Deneysel hasta düzeyi blast tipi (varsayılan kapalı) ve doğrulama sınırlarını anlatan uyarı kutusu.</sub></td>
+<td width="50%" valign="top"><img src="docs/ekranlar/performans.png" alt="Model performansı" width="100%"><br><sub>Model Performansı: üç modelin özeti ve LeukemiaAttri TEST'te v2 / v4 anormal hücre tespiti grafiği.</sub></td>
+</tr>
+</table>
+
 | Öne çıkan sonuç (sızıntısız kilitli test seti) | Değer |
 |---|---:|
 | Görüntü düzeyi makro F1 (hücre bulunan / tüm görüntüler) | **0.985** / 0.967 |
@@ -21,6 +47,8 @@ seçimler sayısal gerekçelere dayandırılmıştır.
 
 ## İçindekiler
 
+- [Öne çıkanlar](#öne-çıkanlar)
+- [Ekran görüntüleri](#ekran-görüntüleri)
 - [Pipeline](#pipeline)
 - [Veri seti](#veri-seti)
 - [Yöntem](#yöntem)
@@ -630,23 +658,6 @@ hücreleri blast adayı olarak alır. Bu hücreleri Adım 12'deki ALL-IDB1 dış
 model yalnızca LeukemiaAttri laboratuvarında, uzman işaretli hücrelerle doğrulandı (31 hastada 27 doğru); arayüzün kendi
 segmentasyonuyla ve başka laboratuvarlarda doğrulanmadı; AML yönüne kayma bilinen bir sınırlamadır. Kaggle örnekleri
 256 px olduğundan eritrosit çapı ~10 px'tir (model 30 px ile eğitildi); arayüz bu durumda düşük çözünürlük notu düşer.
-
-#### Ekran görüntüleri
-
-![Analiz sayfası](docs/ekranlar/analiz_sonuc.png)
-*Tek görüntü sonucu: PDF butonlu sonuç başlığı, yarım daire risk göstergeli özet kartı, sınıf renkli hücre konturları ve hücre dağılımı halka grafiği.*
-
-![Hücre ayrıntısı](docs/ekranlar/analiz_hucreler.png)
-*Aşama ayrıntıları → Hücreler: her çekirdeğin kırpımı, tahmin edilen sınıfı ve olasılığı.*
-
-![Hasta modu](docs/ekranlar/hasta_modu.png)
-*Hasta modu (3 hazır örnek): birleşik hasta risk özeti, görüntü başına tablo ve hücre dağılımı.*
-
-![Hasta modu, deneysel bölüm](docs/ekranlar/hasta_deneysel.png)
-*Deneysel hasta düzeyi blast tipi (varsayılan kapalı) ve doğrulama sınırlarını anlatan uyarı kutusu.*
-
-![Model performansı](docs/ekranlar/performans.png)
-*Model Performansı: üç modelin özeti ve LeukemiaAttri TEST'te v2 / v4 anormal hücre tespiti grafiği.*
 
 ## Proje yapısı
 
