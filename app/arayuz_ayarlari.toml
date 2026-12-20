@@ -1,0 +1,7 @@
+# Arayüzün marka metinleri (app/ortak.py ui_settings okur). Kod değiştirmeden düzenlenebilir.
+
+[marka]
+# Kenar çubuğunda proje adının altındaki alt başlık
+alt_baslik = "Araştırma prototipi"
+# Kenar çubuğunun altındaki küçük sürüm bilgisi
+surum = "Sürüm 1.3 · arayüz"

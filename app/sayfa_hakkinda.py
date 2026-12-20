@@ -4,7 +4,7 @@ Hakkında sayfası: proje özeti, veri kaynakları, kaynakça ve kısıtlar.
 
 import streamlit as st
 
-from app.ortak import disclaimer
+from app.ortak import disclaimer, page_title
 
 REFERENCES = [
     "\"Leukemia Types\" veri seti (sheikhlubna), Kaggle. "
@@ -34,7 +34,7 @@ REFERENCES = [
 
 def page() -> None:
     """Hakkında sayfasını çizer."""
-    st.title("Hakkında")
+    page_title("Hakkında", "Projenin kapsamı, kullanılan veri kaynakları, bilinen kısıtlar ve kaynakça.")
     disclaimer()
     st.subheader("Proje")
     st.markdown(

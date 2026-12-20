@@ -6,14 +6,87 @@ Hiçbir model burada yeniden eğitilmez veya değerlendirilmez; sayılar ilgili 
 
 import json
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 
-from app.ortak import disclaimer, output_csv, show_figure
+from app.ortak import MODEL_COLORS, UI_MUTED, card_title, disclaimer, output_csv, page_title, show_figure
 from src.config import ACTIVE_EVAL_SUFFIX, RISK_RESULT_SUFFIX, STAGE_OUTPUT_DIRS
 
 CLS, EVAL, RISK = STAGE_OUTPUT_DIRS["classification"], STAGE_OUTPUT_DIRS["evaluation"], STAGE_OUTPUT_DIRS["risk"]
 NUM3 = st.column_config.NumberColumn(format="%.3f")
+# Grafiklerde model renkleri (app.ortak.MODEL_COLORS ile aynı; v3 yalnızca karşılaştırmada, nötr gri)
+CHART_MODEL_COLORS = {"v2": MODEL_COLORS["v2"], "v3": "#a3adb5", "v4": MODEL_COLORS["v4"]}
+# LOSO yapılandırmalarının renkleri: mevcut model nötr gri, çok merkezli yapılandırmalar ana rengin tonları
+LOSO_COLORS = ["#b4c2d6", "#0b3d91", "#1a6fd6", "#38bdf8"]
+
+
+def grouped_bars(data: pd.DataFrame, group: str, colors: dict, height: int = 280,
+                 with_ci: bool = False) -> alt.Chart:
+    """
+    Ölçü başına gruplanmış dikey çubuk grafik (0-1 ölçeği, çubuk üstünde değer; isteğe bağlı güven aralığı).
+
+    Parametreler:
+        data: Ölçü, Değer ve group sütunlu uzun tablo (with_ci ise GA alt / GA üst sütunları da).
+        group: Çubukları gruplayan sütun (ör. "Model", "Yapılandırma"); renk bu sütundan.
+        colors: {grup değeri: renk} (sıra lejant sırasıdır).
+        height: Grafik yüksekliği (px).
+        with_ci: True ise hata çubukları (GA alt - GA üst) çizilir.
+
+    Döndürür:
+        Altair grafiği.
+    """
+    order = list(colors)
+    measures = list(dict.fromkeys(data["Ölçü"]))
+    base = alt.Chart(data).encode(
+        x=alt.X("Ölçü:N", sort=measures, title=None, axis=alt.Axis(labelAngle=0, labelLimit=150)),
+        xOffset=alt.XOffset(f"{group}:N", sort=order),
+    )
+    bars = base.mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3).encode(
+        y=alt.Y("Değer:Q", scale=alt.Scale(domain=[0, 1]), title=None, axis=alt.Axis(format=".1f", grid=True)),
+        color=alt.Color(f"{group}:N", scale=alt.Scale(domain=order, range=[colors[k] for k in order]),
+                        legend=alt.Legend(orient="top", title=None)),
+        tooltip=[alt.Tooltip(f"{group}:N"), alt.Tooltip("Ölçü:N"), alt.Tooltip("Değer:Q", format=".3f")],
+    )
+    text = base.mark_text(dy=-6, fontSize=10, color=UI_MUTED).encode(
+        y="Değer:Q", text=alt.Text("Değer:Q", format=".2f"))
+    layers = [bars, text]
+    if with_ci:
+        layers.append(base.mark_rule(color="#16212b", opacity=0.6).encode(y="GA alt:Q", y2="GA üst:Q"))
+        layers[1] = base.mark_text(dy=-6, fontSize=10, color=UI_MUTED).encode(
+            y="GA üst:Q", text=alt.Text("Değer:Q", format=".2f"))
+    return alt.layer(*layers).properties(height=height).configure_view(strokeWidth=0)
+
+
+def v2_v4_detection() -> None:
+    """
+    v2 ve v4'ün aynı dış veri setinde (LeukemiaAttri TEST, Pakistan) anormal hücre tespiti: grafik ve yanında tablo
+    (outputs/evaluation/anormal_tespit_v2_v4.csv).
+    """
+    table = output_csv("evaluation", "anormal_tespit_v2_v4.csv")
+    if table is None:
+        return
+    t = table[table["veri"].str.startswith("LA TEST") & (table["alt_kume"] == "ALL+AML")].copy()
+    if t.empty:
+        return
+    t["Model"] = t["model"].str.replace("_kalibre", "", regex=False)
+    names = {"duyarlilik": "Duyarlılık", "ozgulluk": "Özgüllük", "kesinlik": "Kesinlik", "f1": "F1",
+             "dengeli_dogruluk": "Dengeli doğruluk"}
+    long = t.melt(id_vars="Model", value_vars=list(names), var_name="Ölçü", value_name="Değer")
+    long["Ölçü"] = long["Ölçü"].map(names)
+    st.markdown("**v2 ve v4: anormal hücre tespiti, LeukemiaAttri TEST (Pakistan)**")
+    left, right = st.columns([3, 2], gap="medium")
+    with left, st.container(key="kart_v2_v4_grafik"):
+        st.html(card_title("Anormal (ALL + AML) ve sağlıklı hücre ayrımı",
+                           f"{int(t['n_anormal'].iat[0])} anormal, {int(t['n_normal'].iat[0])} sağlıklı hücre"))
+        st.altair_chart(grouped_bars(long, "Model", {k: CHART_MODEL_COLORS[k] for k in ("v2", "v4")}),
+                        width="stretch")
+    with right:
+        show = t[["Model", "TP", "FN", "TN", "FP", *names]].rename(columns=names)
+        show_table(show, skip=("TP", "FN", "TN", "FP"))
+        st.caption("v2 bu laboratuvarı hiç görmedi: sağlıklı hücrelerin neredeyse tamamına anormal diyor (özgüllük "
+                   "≈ 0). v4'ün eğitiminde bu laboratuvar vardı, test hastaları yoktu; yani bu karşılaştırma "
+                   "görülmemiş bir laboratuvarı ölçmez. Kaggle satırları v4 için eğitim verisi olduğundan gösterilmez.")
 
 
 def number_config(table: pd.DataFrame, skip: tuple = ()) -> dict:
@@ -293,14 +366,43 @@ LOSO_COLUMNS = {
 }
 
 
+LOSO_CHART_MEASURES = {"A_ALL_tipleme": "A: ALL-IDB ALL→ALL", "A_healthy_ozgulluk": "A: Healthy özgüllük",
+                       "B_dengeli_dogruluk": "B: Münih dengeli doğ.", "C_goruntu_makro_f1": "C: Kaggle görüntü F1"}
+
+
+def loso_chart(raw: pd.DataFrame) -> alt.Chart:
+    """
+    LOSO özetinin gruplanmış çubuk grafiği: her kat ölçüsü için dört yapılandırma (outputs/multicenter/loso_ozet.csv).
+
+    Parametreler:
+        raw: loso_ozet.csv tablosu.
+
+    Döndürür:
+        Altair grafiği.
+    """
+    cols = [c for c in LOSO_CHART_MEASURES if c in raw.columns]
+    long = raw.melt(id_vars="ad", value_vars=cols, var_name="Ölçü", value_name="Değer").dropna(subset=["Değer"])
+    long["Ölçü"] = long["Ölçü"].map(LOSO_CHART_MEASURES)
+    long = long.rename(columns={"ad": "Yapılandırma"})
+    configs = list(dict.fromkeys(raw["ad"]))
+    return grouped_bars(long, "Yapılandırma", dict(zip(configs, LOSO_COLORS * 2)), height=300)
+
+
 def multicenter() -> None:
     """Çok merkezli eğitim ve laboratuvar dışarıda bırakma (Adım 9): LOSO tablosu, laboratuvar kısayolu, v3."""
     st.subheader("Çok merkezli eğitim (LOSO)")
     st.markdown(COK_MERKEZLI_OZET)
-    summary = output_csv("multicenter", "loso_ozet.csv")
-    if summary is not None:
-        summary = summary[[c for c in LOSO_COLUMNS if c in summary.columns]].rename(columns=LOSO_COLUMNS)
-    show_table(summary)
+    raw = output_csv("multicenter", "loso_ozet.csv")
+    summary = None if raw is None else raw[[c for c in LOSO_COLUMNS if c in raw.columns]].rename(columns=LOSO_COLUMNS)
+    if raw is not None:
+        left, right = st.columns([1, 1], gap="medium")
+        with left:
+            show_table(summary)
+        with right, st.container(key="kart_loso_grafik"):
+            st.html(card_title("LOSO sonuçları", "Her katta test laboratuvarı eğitime hiç girmedi."))
+            st.altair_chart(loso_chart(raw), width="stretch")
+    else:
+        show_table(summary)
     show_figure(MC / "loso_sonuclari.png", "Her katta test kaynağı eğitime hiç girmedi (kodla doğrulandı).")
     for fold, caption in [("A", "Kat A: ALL-IDB güvenli görüntüler (görüntü tahmini)."),
                           ("B", "Kat B: Münih TEST (merkez hücre)."), ("C", "Kat C: Kaggle kilitli test (hücre).")]:
@@ -360,7 +462,18 @@ def leukemiaattri() -> None:
     if comp is not None:
         comp = comp[comp["olcu"].isin(LA_TEST_NAMES)].assign(olcu=lambda t: t["olcu"].map(LA_TEST_NAMES)).rename(
             columns={"model": "Model", "olcu": "Ölçü", "deger": "Değer", "alt": "GA alt", "ust": "GA üst"})
-    show_table(comp)
+        comp["Model"] = comp["Model"].str.replace("_kalibre", "", regex=False)
+        left, right = st.columns([1, 1], gap="medium")
+        with left:
+            show_table(comp)
+        with right, st.container(key="kart_la_grafik"):
+            st.html(card_title("LA TEST: v2, v3 ve v4", "Hücre düzeyi; çizgiler hasta bootstrap %95 güven aralığı."))
+            cell = comp[~comp["Ölçü"].str.startswith("Hasta")]
+            models = [m for m in CHART_MODEL_COLORS if m in set(cell["Model"])]
+            st.altair_chart(grouped_bars(cell, "Model", {m: CHART_MODEL_COLORS[m] for m in models}, with_ci=True),
+                            width="stretch")
+    else:
+        show_table(comp)
     show_figure(LA / "la_test_karsilastirma.png", "v4'ün eğitiminde bu laboratuvar vardı (hastalar yoktu).")
     show_figure(LA / "la_test_karisiklik.png", "Hücre düzeyi karışıklık matrisleri (yalnızca sayılar).")
     st.markdown("**Laboratuvar kısayolu testi (aynı sınıf içinde kaynak AUC'si; 0.5 = ayırt edilemiyor)**")
@@ -400,10 +513,158 @@ kliniğe uygun olmadığını gösterir.
 """
 
 
+def csv_value(stage: str, name: str, column: str, **where) -> float | None:
+    """
+    outputs/<aşama>/<ad> CSV'sinden koşullara uyan ilk satırın bir değerini okur.
+
+    Parametreler:
+        stage: Aşama (config.STAGE_OUTPUT_DIRS anahtarı).
+        name: CSV adı.
+        column: Okunacak sütun.
+        **where: {sütun: değer} eşitlik koşulları.
+
+    Döndürür:
+        Değer; dosya, satır veya sütun yoksa None.
+    """
+    table = output_csv(stage, name)
+    if table is None or column not in table.columns:
+        return None
+    for k, v in where.items():
+        if k not in table.columns:
+            return None
+        table = table[table[k] == v]
+    return None if table.empty else table[column].iat[0]
+
+
+def fmt3(x) -> str:
+    """Sayıyı 3 ondalıkla (ondalık virgül) yazar; değer yoksa "—"."""
+    return "—" if x is None or pd.isna(x) else f"{float(x):.3f}".replace(".", ",")
+
+
+def model_overview_rows() -> list[dict]:
+    """
+    Üç modelin (v2, v4, blast_tipi_v1) özet satırları; tüm sayılar outputs/ CSV'lerinden okunur.
+
+    Döndürür:
+        {model, gorev, veri, olcu, deger, tur ("guclu"/"sinir"), kaynak} sözlükleri listesi.
+    """
+    tespit = "anormal_tespit_v2_v4.csv"
+    v2_cell = dict(duzey="hucre (tum)")
+    v2_img = dict(duzey="goruntu (tum; hucre yok = hata)")
+    la_v2 = dict(model="v2_kalibre", alt_kume="ALL+AML")
+    la_v4 = dict(model="v4_kalibre", alt_kume="ALL+AML")
+    ic = csv_value("hasta_tani", "ic_ice_v2_sonuc.csv", "deger")
+    ic_lo, ic_hi = (csv_value("hasta_tani", "ic_ice_v2_sonuc.csv", c) for c in ("alt", "ust"))
+    ic_n = (csv_value("hasta_tani", "ic_ice_v2_sonuc.csv", "hasta_dogru"),
+            csv_value("hasta_tani", "ic_ice_v2_sonuc.csv", "hasta_n"))
+    t_n = (csv_value("hasta_tani", "la_test_sonuc.csv", "hasta_dogru"),
+           csv_value("hasta_tani", "la_test_sonuc.csv", "hasta_n"))
+
+    def la_value(column: str, where: dict) -> float | None:
+        """anormal_tespit_v2_v4.csv'den LA TEST satırının değeri (veri sütunu "LA TEST" ile başlar)."""
+        table = output_csv("evaluation", tespit)
+        if table is None:
+            return None
+        t = table[table["veri"].str.startswith("LA TEST")]
+        for k, v in where.items():
+            t = t[t[k] == v]
+        return None if t.empty else t[column].iat[0]
+
+    count = lambda pair: "" if None in pair else f"{int(pair[0])}/{int(pair[1])} hasta"  # noqa: E731
+    return [
+        # v2
+        {"model": "v2 (varsayılan)", "gorev": "Hücre ALL / AML / Healthy, görüntü risk skoru",
+         "veri": "Kaggle kilitli test (hücre)", "tur": "guclu", "kaynak": "evaluation/test_metrikleri_v2_kalibre.csv",
+         "olcu": "Lösemi tespiti duyarlılık / özgüllük",
+         "deger": f"{fmt3(csv_value('evaluation', 'test_metrikleri_v2_kalibre.csv', 'anormal_duyarlilik', **v2_cell))}"
+                  f" / {fmt3(csv_value('evaluation', 'test_metrikleri_v2_kalibre.csv', 'healthy_ozgulluk', **v2_cell))}"},
+        {"model": "v2 (varsayılan)", "gorev": "", "veri": "Kaggle kilitli test (görüntü)", "tur": "guclu",
+         "kaynak": "evaluation/test_metrikleri_v2_kalibre.csv", "olcu": "Görüntü makro F1 (3 sınıf)",
+         "deger": fmt3(csv_value("evaluation", "test_metrikleri_v2_kalibre.csv", "makro_f1", **v2_img))},
+        {"model": "v2 (varsayılan)", "gorev": "", "veri": "LeukemiaAttri TEST (Pakistan; görülmemiş lab.)",
+         "tur": "sinir", "kaynak": f"evaluation/{tespit}", "olcu": "Tespit özgüllüğü (sağlıklı hücre)",
+         "deger": fmt3(la_value("ozgulluk", la_v2))},
+        {"model": "v2 (varsayılan)", "gorev": "", "veri": "Münih (görülmemiş lab.)", "tur": "sinir",
+         "kaynak": "multicenter/loso_ozet.csv", "olcu": "3 sınıf dengeli doğruluk (şans 0,333)",
+         "deger": fmt3(csv_value("multicenter", "loso_ozet.csv", "B_dengeli_dogruluk", yapilandirma="i_mevcut"))},
+        # v4
+        {"model": "v4 (araştırma)", "gorev": "Hücre ALL / AML / Healthy (4 kaynakla eğitim)",
+         "veri": "LeukemiaAttri TEST (lab. eğitimde, hastalar değil)", "tur": "guclu", "kaynak": f"evaluation/{tespit}",
+         "olcu": "Lösemi tespiti duyarlılık / özgüllük",
+         "deger": f"{fmt3(la_value('duyarlilik', la_v4))} / {fmt3(la_value('ozgulluk', la_v4))}"},
+        {"model": "v4 (araştırma)", "gorev": "", "veri": "LeukemiaAttri TEST (blast hücreleri)", "tur": "sinir",
+         "kaynak": "leukemiaattri/la_test_son.csv", "olcu": "Hücre ALL/AML dengeli doğruluk",
+         "deger": fmt3(csv_value("leukemiaattri", "la_test_son.csv", "deger", olcu="blast_dengeli_dogruluk"))},
+        {"model": "v4 (araştırma)", "gorev": "", "veri": "ALL-IDB (görülmemiş lab., LOSO A)", "tur": "sinir",
+         "kaynak": "leukemiaattri/yapilandirma_sonuclari.csv", "olcu": "ALL görüntüsü → ALL oranı",
+         "deger": fmt3(csv_value("leukemiaattri", "yapilandirma_sonuclari.csv", "A_ALL_tipleme",
+                                 yapilandirma="a_cok_merkezli"))},
+        # blast_tipi_v1
+        {"model": "blast_tipi_v1 (deneysel)", "gorev": "Hasta düzeyi ALL / AML (blast şekli, görüntü ortalaması)",
+         "veri": "LeukemiaAttri TRAIN, iç içe CV (31 hasta)", "tur": "guclu",
+         "kaynak": "hasta_tani/ic_ice_v2_sonuc.csv", "olcu": "Hasta dengeli doğruluk [%95 GA]",
+         "deger": fmt3(ic), "ek": f"{count(ic_n)} · %95 GA {fmt3(ic_lo)}–{fmt3(ic_hi)}"},
+        {"model": "blast_tipi_v1 (deneysel)", "gorev": "", "veri": "LeukemiaAttri TEST (9 hasta, bilgi amaçlı)",
+         "tur": "guclu", "kaynak": "hasta_tani/la_test_sonuc.csv", "olcu": "Hasta dengeli doğruluk",
+         "deger": fmt3(csv_value("hasta_tani", "la_test_sonuc.csv", "hasta_dengeli")), "ek": count(t_n)},
+        {"model": "blast_tipi_v1 (deneysel)", "gorev": "", "veri": "ALL-IDB1 (görülmemiş lab., ALL yaymaları)",
+         "tur": "sinir", "kaynak": "hasta_tani/dis_tipleme.csv", "olcu": "Yayma → ALL oranı",
+         "deger": fmt3(csv_value("hasta_tani", "dis_tipleme.csv", "dogru_orani", kume="ALL-IDB1 (ALL)",
+                                 birim="yayma (görüntü)"))},
+    ]
+
+
+OVERVIEW_NOTES = {
+    "v2 (varsayılan)": "Kaggle'a benzer görüntülerde güçlü; başka laboratuvarda sağlıklı hücrelere de AML diyor.",
+    "v4 (araştırma)": "LeukemiaAttri laboratuvarında tespit dengeli; ALL/AML hücre ayrımı ve görülmemiş "
+                      "laboratuvarlar sınırlı. Kaggle testi eğitimine girdiği için test sayılmaz.",
+    "blast_tipi_v1 (deneysel)": "Uzman işaretli hücrelerle, tek laboratuvarda doğrulandı; arayüzün kendi "
+                                "segmentasyonuyla doğrulanmadı. Başka laboratuvarda AML yönüne kayıyor.",
+}
+
+
+def model_overview() -> None:
+    """
+    Sayfanın en üstündeki özet: üç model kart ızgarası; her kartta görev, büyük rakamlarla başarılı olduğu yer ve
+    sınırlaması, altında küçük açıklama (sayılar CSV'lerden). Altında kaynak dosyalı tablo görünümü.
+    """
+    st.subheader("Özet: üç model")
+    st.html("<div class='bolum-not'>Her modelin görevi, başarılı olduğu veri ve bilinen sınırlaması. Sayılar "
+            "<code>outputs/</code> altındaki CSV'lerden okunur.</div>")
+    rows = model_overview_rows()
+    cols = st.columns(len(OVERVIEW_NOTES), gap="medium")
+    for k, (col, (name, note)) in enumerate(zip(cols, OVERVIEW_NOTES.items())):
+        mine = [r for r in rows if r["model"] == name]
+        blocks = []
+        for r in mine:
+            kind, label = ("tur-guclu", "Başarılı") if r["tur"] == "guclu" else ("tur-sinir", "Sınırlama")
+            extra = f"<span class='ek'>{r['ek']}</span>" if r.get("ek") else ""
+            blocks.append(f"<div class='sayi-blok'><div class='tur-etiket {kind}'>{label}</div>"
+                          f"<div class='sayi-buyuk'>{r['deger']}{extra}</div>"
+                          f"<div class='sayi-aciklama'>{r['olcu']} · {r['veri']}</div></div>")
+        with col, st.container(key=f"kart_model_{k}"):
+            st.html(f"<div class='kart-baslik' style='font-size:1.05rem'>{name}</div>"
+                    f"<div class='model-gorev'>{mine[0]['gorev']}</div>{''.join(blocks)}"
+                    f"<div class='model-not'>{note}</div>")
+    with st.expander("Tablo görünümü ve kaynak dosyalar"):
+        table = pd.DataFrame(rows).assign(
+            tur=lambda t: t["tur"].map({"guclu": "Başarılı", "sinir": "Sınırlama"}),
+            deger=lambda t: [f"{d} ({e})" if isinstance(e, str) and e else d
+                             for d, e in zip(t["deger"], t.get("ek", pd.Series([""] * len(t))))])
+        st.dataframe(table[["model", "veri", "olcu", "deger", "tur", "kaynak"]].rename(columns={
+            "model": "Model", "veri": "Veri", "olcu": "Ölçü", "deger": "Değer", "tur": "Tür",
+            "kaynak": "Kaynak (outputs/)"}), hide_index=True, width="stretch")
+        st.caption("LeukemiaAttri TEST değerleri yalnızca bilgi amaçlıdır; seçimde kullanılmadı.")
+    v2_v4_detection()
+
+
 def page() -> None:
     """Model performansı sayfasını çizer."""
-    st.title("Model Performansı")
+    page_title("Model Performansı", "Üç modelin özeti ve her deneyin ayrıntılı sonuçları; hiçbir model burada "
+                                    "yeniden eğitilmez, tüm sayılar analiz komutlarının çıktılarıdır.")
     disclaimer()
+    model_overview()
+    st.subheader("Ayrıntılı sonuçlar")
     tabs = st.tabs(["Model karşılaştırması", "Kilitli test", "Risk seviyesi", "Ablasyon", "Öğrenme eğrisi",
                     "Kalibrasyon", "Sızıntı", "Dış doğrulama", "Çok merkezli (LOSO)", "LeukemiaAttri"])
     for tab, section in zip(tabs, [model_comparison, locked_test, risk_levels, ablation, learning_curve,

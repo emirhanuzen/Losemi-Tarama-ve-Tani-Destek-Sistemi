@@ -1,5 +1,15 @@
 """
-Analiz sayfası: görüntü seçimi/yükleme, uçtan uca pipeline ve aşamaların gösterimi, PDF rapor indirme.
+Analiz sayfası: hero alanı (başlık ve outputs/ CSV'lerinden metrik kartları) ve klinik uyarı şeridi, rozetli
+seçilebilir model kartları ve iki sekme.
+
+- Tek görüntü: görüntü kaynağı (kart); boş durumda büyük, ortalanmış yükleme alanı ve tıklanınca analizi başlatan
+  örnek önizlemeleri; analizde ikonlu adım şeridi, risk göstergeli özet kartı, düşük güven kartı, sekmeli görüntü
+  kartı (orijinal / segmentasyon maskesi / işaretli hücreler), hücre dağılımı halka grafiği, belirgin PDF butonu,
+  sekmeli aşama ayrıntıları.
+- Hasta modu: aynı hastanın birden çok görüntüsü (önizleme ızgarası); hücreler birleştirilerek hasta özeti kartı,
+  görüntü tablosu, isteğe bağlı (varsayılan kapalı) deneysel hasta düzeyi blast tipi (blast_tipi_v1), hasta PDF'i.
+
+Yalnızca görünüm: analiz src.pipeline, risk src.risk_report, hasta birleştirmesi app.hasta üzerinden yapılır.
 """
 
 from pathlib import Path
@@ -9,23 +19,46 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
+from app.hasta import (
+    EXPERIMENTAL_TITLE,
+    EXPERIMENTAL_WARNING,
+    blast_notes,
+    blast_summary_text,
+    image_table,
+    patient_blast_type,
+    patient_risk,
+)
 from app.ortak import (
     COMPARE_CONTOUR_COLOR,
     DISCLAIMER,
     GROUP_NAMES,
+    PIPELINE_STEPS,
     analyze_with_progress,
+    blast_rows_cached,
     boundary_overlay,
+    bytes_thumbnail,
+    card_title,
+    class_counts_html,
+    class_donut,
     compare_methods,
-    disclaimer,
+    ensure_model,
     example_bytes,
     example_images,
+    example_thumbnail,
     image_key,
     label_mask_image,
     legend_html,
-    load_model_cached,
+    load_blast_model_cached,
+    low_confidence_html,
+    mask_overlay,
+    model_badges,
+    page_header,
+    patient_pdf_bytes,
     pdf_bytes,
     preprocessing_panels,
-    risk_badge,
+    section_title,
+    step_strip_html,
+    summary_card_html,
     to_display,
     top_features,
 )
@@ -35,27 +68,87 @@ from src.risk_report import METHOD_NAMES, dominant_label, fmt_pct
 
 UPLOAD_TYPES = ["jpg", "jpeg", "png", "tif", "tiff"]
 GRID_COLUMNS = 6       # Hücre ızgarasında satır başına kırpım: 1080p ekranda kırpımlar ~150 px kalır
+PREVIEW_COLUMNS = 6    # Hasta modunda seçilen görüntülerin önizleme ızgarası
 INPUT_KEY = "analiz_girdisi"
 MODEL_KEY = "model_secimi"
+SOURCE_KEY = "goruntu_kaynagi"
+EXAMPLE_KEY = "ornek_secimi"
+PATIENT_KEY = "hasta_girdisi"
+PATIENT_EXPERIMENTAL_KEY = "hasta_deneysel"
+SOURCES = ["Hazır örnek", "Görüntü yükle"]
+WELCOME_UPLOAD_KEY = "karsilama_yukle"
+# Model kartlarının görev cümlesi (yalnızca görünüm; model tanımı config.ANALYSIS_MODELS, rozet sayıları
+# app.ortak.model_badges ile outputs/ CSV'lerinden)
+MODEL_CARDS = {
+    "v2": "Hücre ALL / AML / Healthy sınıflama ve görüntü risk skoru; kilitli test seti olan tek model.",
+    "v4": "Araştırma modeli: farklı laboratuvarlarda sağlıklı hücreleri daha iyi tanır; ALL/AML ayrımı sınırlı.",
+}
+
+
+def model_caption(model_key: str) -> str:
+    """
+    Model kartının alt metni: görev cümlesi ve renkli rozetler (eğitim kaynağı sayısı, Kaggle F1, dış özgüllük).
+
+    Parametreler:
+        model_key: config.ANALYSIS_MODELS anahtarı.
+
+    Döndürür:
+        Markdown metni (Streamlit rozet sözdizimiyle).
+    """
+    badges = " ".join(f":{color}-badge[{text}]" for color, text, _ in model_badges(model_key))
+    return f"{MODEL_CARDS.get(model_key, ANALYSIS_MODELS[model_key]['aciklama'])}  \n{badges}"
 
 
 def choose_model() -> str:
     """
-    Sınıflandırıcı modeli seçtirir (her seçeneğin altında kısa açıklamasıyla); varsayılan v2.
+    Sınıflandırıcı modeli seçilebilir kartlar olarak seçtirir (ad, kısa görev, rozetler); varsayılan v2.
+    Kart görünümü app/stil.css'te radyo grubuna verilir.
 
     Döndürür:
         Seçilen config.ANALYSIS_MODELS anahtarı.
     """
     keys = list(ANALYSIS_MODELS)
     return st.radio("Sınıflandırıcı model", keys, index=keys.index(DEFAULT_ANALYSIS_MODEL), key=MODEL_KEY,
-                    format_func=lambda k: ANALYSIS_MODELS[k]["ad"],
-                    captions=[ANALYSIS_MODELS[k]["aciklama"] for k in keys],
-                    help="Model değiştirildiğinde sonuçlar yeniden analizle güncellenir (Analiz et).")
+                    format_func=lambda k: ANALYSIS_MODELS[k]["ad"], captions=[model_caption(k) for k in keys],
+                    horizontal=True,
+                    help="Rozetler: eğitimde kullanılan veri kaynağı sayısı; Kaggle kilitli testte görüntü makro F1 "
+                         "(v4 için Kaggle testinin eğitim dışında kaldığı LOSO katı); LeukemiaAttri TEST'te (Pakistan) "
+                         "sağlıklı hücre özgüllüğü. Model değiştirildiğinde sonuçlar yeniden analizle güncellenir.")
+
+
+def pick_example(idx: int, model_key: str) -> None:
+    """
+    Karşılama panelindeki bir örnek önizlemesine tıklanınca o örneği seçer ve analizi başlatır (buton geri çağrısı;
+    widget durumu çizimden önce güncellenir).
+
+    Parametreler:
+        idx: example_images tablosundaki satır indeksi.
+        model_key: Seçili sınıflandırıcı.
+    """
+    st.session_state[SOURCE_KEY] = SOURCES[0]
+    st.session_state[EXAMPLE_KEY] = idx
+    path = example_images().loc[idx, "dosya_yolu"]
+    data = example_bytes(path)
+    if data is not None:
+        st.session_state[INPUT_KEY] = {"veri": data, "ad": Path(path).name, "model": model_key}
+
+
+def start_from_upload(model_key: str) -> None:
+    """
+    Karşılama panelinin büyük yükleme alanına dosya bırakılınca analizi başlatır (file_uploader geri çağrısı).
+
+    Parametreler:
+        model_key: Seçili sınıflandırıcı.
+    """
+    uploaded = st.session_state.get(WELCOME_UPLOAD_KEY)
+    if uploaded is not None:
+        st.session_state[INPUT_KEY] = {"veri": uploaded.getvalue(), "ad": uploaded.name, "model": model_key}
 
 
 def choose_input(model_key: str) -> None:
     """
-    Görüntü kaynağını (hazır örnek veya yükleme) seçtirir; "Analiz et" ile seçimi oturum durumuna yazar.
+    Görüntü kaynağını (hazır örnek veya yükleme; seçilebilir kartlar) seçtirir, seçili görüntünün önizlemesini gösterir;
+    "Analiz et" ile seçimi oturum durumuna yazar.
 
     Analiz girdisi (görüntü ve model) st.session_state'te tutulur; böylece sayfadaki başka bir etkileşim (hücre
     seçimi, yöntem karşılaştırması anahtarı) sonuçları kaybettirmez.
@@ -63,29 +156,81 @@ def choose_input(model_key: str) -> None:
     Parametreler:
         model_key: Seçili sınıflandırıcı (choose_model çıktısı); butona basıldığında girdiyle birlikte saklanır.
     """
-    source = st.radio("Görüntü kaynağı", ["Hazır örnek", "Görüntü yükle"], horizontal=True,
-                      help="Hazır örnekler, kaynağı bilinmeyen kilitli test görüntülerinden seçildi "
-                           "(reports/ornekler/ PDF'lerinin görüntüleri).")
-    data, name = None, None
-    if source == "Hazır örnek":
+    data, name, thumb = None, None, None
+    with st.container(key="kart_girdi"):
+        left, right = st.columns([4, 1], gap="large", vertical_alignment="top")
+        with left:
+            source = st.radio("Görüntü kaynağı", SOURCES, horizontal=True, key=SOURCE_KEY,
+                              captions=["Kilitli testten 7 görüntü", "JPG, PNG veya TIF"],
+                              help="Hazır örnekler, kaynağı bilinmeyen kilitli test görüntülerinden seçildi "
+                                   "(reports/ornekler/ PDF'lerinin görüntüleri).")
+            if source == SOURCES[0]:
+                examples = example_images()
+                if examples.empty:
+                    st.error("Hazır örnek listesi bulunamadı (outputs/risk/ornek_secimi_kalibre.csv). "
+                             "`python -m src.risk_analysis analiz` ile üretilebilir.")
+                    return
+                idx = st.selectbox("Örnek görüntü", examples.index, format_func=lambda i: examples.loc[i, "metin"],
+                                   key=EXAMPLE_KEY)
+                row = examples.loc[idx]
+                data = example_bytes(row["dosya_yolu"])
+                name = Path(row["dosya_yolu"]).name
+                thumb = example_thumbnail(row["dosya_yolu"]) if data is not None else None
+                if data is None:
+                    st.error(f"Örnek görüntü diskte yok: `{row['dosya_yolu']}`. Veri setini `data/raw/` altına "
+                             "yerleştirin (README → Veri seti) veya kendi görüntünüzü yükleyin.")
+            else:
+                uploaded = st.file_uploader("Kan yayması görüntüsü (JPG, PNG, TIF)", type=UPLOAD_TYPES,
+                                            key="tek_yukle")
+                if uploaded is not None:
+                    data, name = uploaded.getvalue(), uploaded.name
+                    thumb = bytes_thumbnail(data)
+        with right:
+            if thumb is not None:
+                st.image(thumb, width="stretch")
+                st.html(f"<div class='onizleme-ad'>{name}</div>")
+            if st.button("Analiz et", type="primary", disabled=data is None, icon=":material/play_arrow:",
+                         key="analiz_et", width="stretch"):
+                st.session_state[INPUT_KEY] = {"veri": data, "ad": name, "model": model_key}
+
+
+def welcome_panel(model_key: str) -> None:
+    """
+    Boş durum: henüz analiz yokken karşılama paneli — kısa açıklama, büyük ve ortalanmış yükleme alanı (dosya
+    bırakılınca analiz başlar), altında tıklanınca analizi başlatan hazır örnek önizlemeleri ve işlem hattı şeridi.
+
+    Hazır örnekler yalnızca kaynağı "bilinmiyor" olan Kaggle görüntüleridir (app.ortak.example_images); ALL-IDB ve
+    LeukemiaAttri görüntüleri gösterilmez.
+
+    Parametreler:
+        model_key: Seçili sınıflandırıcı (başlatılan analiz bu modelle yapılır).
+    """
+    with st.container(key="kart_karsilama"):
+        st.html("<div class='karsilama'>"
+                "<svg width='48' height='48' viewBox='0 0 44 44' aria-hidden='true'><rect width='44' height='44' "
+                "rx='12' fill='#eef5ff'/><circle cx='22' cy='22' r='12' fill='none' stroke='#1a6fd6' stroke-width='2'/>"
+                "<ellipse cx='21' cy='22.5' rx='5' ry='6.4' transform='rotate(-28 21 22.5)' fill='#0b3d91'/></svg>"
+                "<h3>Analiz için bir kan yayması görüntüsü bırakın</h3>"
+                "<p>Lökosit çekirdekleri bulunur, her hücre ALL, AML veya normal olarak sınıflanır ve görüntü için risk "
+                "seviyesi hesaplanır. Dosya bırakıldığında ya da bir örneğe tıklandığında analiz hemen başlar.</p>"
+                "</div>")
+        _, mid, _ = st.columns([1, 4, 1])
+        with mid:
+            st.file_uploader("Kan yayması görüntüsü (JPG, PNG, TIF)", type=UPLOAD_TYPES, key=WELCOME_UPLOAD_KEY,
+                             on_change=start_from_upload, args=(model_key,), label_visibility="collapsed")
         examples = example_images()
-        if examples.empty:
-            st.error("Hazır örnek listesi bulunamadı (outputs/risk/ornek_secimi_kalibre.csv). "
-                     "`python -m src.risk_analysis analiz` ile üretilebilir.")
-            return
-        idx = st.selectbox("Örnek görüntü", examples.index, format_func=lambda i: examples.loc[i, "metin"])
-        row = examples.loc[idx]
-        data = example_bytes(row["dosya_yolu"])
-        name = Path(row["dosya_yolu"]).name
-        if data is None:
-            st.error(f"Örnek görüntü diskte yok: `{row['dosya_yolu']}`. Veri setini `data/raw/` altına "
-                     "yerleştirin (README → Veri seti) veya kendi görüntünüzü yükleyin.")
-    else:
-        uploaded = st.file_uploader("Kan yayması görüntüsü (JPG, PNG, TIF)", type=UPLOAD_TYPES)
-        if uploaded is not None:
-            data, name = uploaded.getvalue(), uploaded.name
-    if st.button("Analiz et", type="primary", disabled=data is None, icon=":material/play_arrow:"):
-        st.session_state[INPUT_KEY] = {"veri": data, "ad": name, "model": model_key}
+        if not examples.empty:
+            st.html("<div class='karsilama-ara'><span>ya da hazır bir örnekle deneyin</span></div>")
+            cols = st.columns(len(examples), gap="small")
+            for col, (i, row) in zip(cols, examples.iterrows()):
+                thumb = example_thumbnail(row["dosya_yolu"])
+                with col, st.container(key=f"ornek_kutu_{i}"):
+                    if thumb is not None:
+                        st.image(thumb, width="stretch")
+                    label = row["metin"].split(" — ")[0]
+                    st.button(label, key=f"ornek_kart_{i}", on_click=pick_example, args=(i, model_key),
+                              width="stretch", help=row["metin"], icon=":material/play_arrow:")
+        st.markdown(step_strip_html(None), unsafe_allow_html=True)
 
 
 def show_preprocessing(result: dict) -> None:
@@ -131,7 +276,8 @@ def show_segmentation(result: dict) -> None:
         st.image(boundary_overlay(steps["renk_normalize"], seg["etiketler"], COMPARE_CONTOUR_COLOR), width="stretch")
         st.caption(f"{method} çekirdek konturları, renk normalize görüntü üzerinde.")
 
-    if st.toggle("Üç yöntemi karşılaştır", help="Aynı görüntüde Otsu, K-means ve Watershed sonuçları yan yana."):
+    if st.toggle("Üç yöntemi karşılaştır", help="Aynı görüntüde Otsu, K-means ve Watershed sonuçları yan yana.",
+                 key="yontem_karsilastir"):
         labels = compare_methods(image_key(st.session_state[INPUT_KEY]["veri"]), steps, seg["eritrosit_capi"])
         cols = st.columns(3)
         for col, (m, lab) in zip(cols, labels.items()):
@@ -207,7 +353,7 @@ def show_cells(result: dict) -> None:
                             f"{' · kenarda' if c['kenara_degiyor'] else ''}</span>", unsafe_allow_html=True)
 
     st.divider()
-    no = st.selectbox("Hücre seç", cells["hucre_no"].tolist(),
+    no = st.selectbox("Hücre seç", cells["hucre_no"].tolist(), key="hucre_secimi",
                       format_func=lambda k: f"Hücre {k} — {cells.loc[cells['hucre_no'] == k, 'sinif'].iloc[0]}")
     row = cells[cells["hucre_no"] == no].iloc[0]
     left, right = st.columns([1, 2])
@@ -227,56 +373,12 @@ def show_cells(result: dict) -> None:
                    f"çapı). Model {result['model']['oznitelik_sayisi']} özniteliğin tamamını kullanır.")
 
 
-def show_result(result: dict) -> None:
-    """
-    Sonucu gösterir: sınıf renkli konturlu görüntü, lejant, hücre sayıları, risk skoru ve seviyesi, baskın tip,
-    güven durumu.
-
-    Parametreler:
-        result: run_pipeline çıktısı.
-    """
-    risk = result["risk"]
-    counts = risk["hucre_sayilari"]
-    left, right = st.columns([3, 2])
-    with left:
-        c1, c2 = st.columns(2)
-        c1.image(result["gorsel_orijinal"], caption="Orijinal", width="stretch")
-        c2.image(result["gorsel_kontur"], caption="Hücre çekirdekleri (numaralar hücre tablosundaki No)",
-                 width="stretch")
-        st.markdown(legend_html(), unsafe_allow_html=True)
-    with right:
-        st.markdown(f"Risk seviyesi &nbsp; {risk_badge(risk['risk_seviyesi'])}", unsafe_allow_html=True)
-        st.write("")
-        m1, m2 = st.columns(2)
-        m1.metric("Anormal hücre oranı (risk skoru)", fmt_pct(risk["anormal_oran"]),
-                  help="(ALL + AML hücre sayısı) / toplam hücre.")
-        m2.metric("Yumuşak oran", fmt_pct(risk["anormal_oran_yumusak"]),
-                  help="Hücrelerin ortalama P(ALL) + P(AML) değeri (kalibre olasılıklar).")
-        k1, k2, k3 = st.columns(3)
-        k1.metric("ALL", counts["ALL"])
-        k2.metric("AML", counts["AML"])
-        k3.metric("Healthy", counts["Healthy"])
-        st.markdown(f"**Baskın lösemi tipi:** {dominant_label(risk)}")
-        low, high = risk["esikler"]
-        source = ("geliştirme setinden seçildi" if result["model"]["varsayilan"]
-                  else "bu modelin eğitim verisinden seçildi")
-        st.caption(f"Eşikler: Düşük < {low:.2f} ≤ Orta < {high:.2f} ≤ Yüksek ({source}). "
-                   "Baskın tip yalnızca Orta/Yüksek riskte gösterilir.")
-        st.markdown(f"**Güven durumu:** {risk['guven']}")
-        for reason in risk["guven_nedenleri"]:
-            st.markdown(f"- {reason}")
-    with st.expander("Hücre tablosu"):
-        table = result["hucreler"][["hucre_no", "sinif", "p_ALL", "p_AML", "p_Healthy", "kenara_degiyor"]]
-        st.dataframe(table.rename(columns={"hucre_no": "No", "sinif": "Sınıf", "p_ALL": "P(ALL)", "p_AML": "P(AML)",
-                                           "p_Healthy": "P(Healthy)", "kenara_degiyor": "Kenara değiyor"}),
-                     hide_index=True, width="stretch",
-                     column_config={c: st.column_config.NumberColumn(format="%.3f")
-                                    for c in ("P(ALL)", "P(AML)", "P(Healthy)")})
 
 
 def show_status(result: dict) -> None:
     """
-    Hücre bulunamayan veya düşük güvenli sonuçlar için sonuç bölümlerinin üstünde açık bir uyarı gösterir.
+    Hücre bulunamayan sonuçlar için hata, düşük güvenli sonuçlar için sarı uyarı kartı gösterir (sonuç bölümlerinin
+    üstünde).
 
     Parametreler:
         result: run_pipeline çıktısı.
@@ -287,54 +389,119 @@ def show_status(result: dict) -> None:
                  "yayması değilse, çok soluksa veya lökosit içermiyorsa bu beklenen bir sonuçtur.",
                  icon=":material/error:")
     elif risk["guven"] == "Düşük":
-        st.warning("**Düşük güvenli sonuç:** " + " ".join(risk["guven_nedenleri"]), icon=":material/warning:")
+        st.html(low_confidence_html(risk["guven_nedenleri"]))
 
 
-def show_pdf_button(result: dict, key: str) -> None:
+def result_header(title: str, used_model: str, model_key: str, pdf_label: str, pdf_data, file_name: str,
+                  pdf_key: str) -> None:
     """
-    PDF rapor indirme butonunu, yanında klinik kullanım uyarısıyla gösterir.
+    Sonuç bölümünün başlık satırı: başlık ve kullanılan model solda, PDF indirme butonu sağda; seçili model farklıysa
+    yeniden analiz notu.
+
+    Parametreler:
+        title: Başlık (görüntü adı veya hasta etiketi).
+        used_model: Analizde kullanılan model anahtarı.
+        model_key: Şu an seçili model anahtarı.
+        pdf_label: İndirme butonu etiketi.
+        pdf_data: PDF baytları.
+        file_name: İndirilen dosya adı.
+        pdf_key: Buton anahtarı.
+    """
+    with st.container(key=f"sonuc_baslik_{pdf_key}"):
+        left, right = st.columns([3, 1], vertical_alignment="center")
+        with left:
+            st.subheader(title)
+            st.markdown(f"Kullanılan model: **{ANALYSIS_MODELS[used_model]['ad']}** — "
+                        f"{ANALYSIS_MODELS[used_model]['aciklama']}")
+        with right:
+            st.download_button(pdf_label, data=pdf_data, file_name=file_name, mime="application/pdf", type="primary",
+                               icon=":material/picture_as_pdf:", width="stretch", key=pdf_key)
+            st.html("<div class='pdf-not'>Risk skoru, baskın tip, hücre tablosu ve görseller</div>")
+    if used_model != model_key:
+        st.info(f"Seçili model ({ANALYSIS_MODELS[model_key]['ad']}) bu analizdekinden farklı. Sonuçları bu modelle "
+                "görmek için analizi yeniden başlatın.", icon=":material/info:")
+
+
+def show_result(result: dict) -> None:
+    """
+    Sonuç: büyük özet kartı; altında kartlar içinde orijinal ve konturlu görüntü yan yana; yorum kartı (baskın tip,
+    güven nedenleri).
 
     Parametreler:
         result: run_pipeline çıktısı.
-        key: Görüntü özeti (PDF önbellek anahtarı).
     """
-    left, right = st.columns([1, 3], vertical_alignment="center")
-    with left:
-        stem = Path(result["goruntu_adi"]).stem.replace(" ", "_")
-        st.download_button("PDF raporu indir", data=pdf_bytes(key, result), file_name=f"{stem}_rapor.pdf",
-                           mime="application/pdf", type="primary", icon=":material/download:", width="stretch")
-    with right:
-        st.warning(DISCLAIMER, icon=":material/warning:")
+    risk = result["risk"]
+    st.markdown(summary_card_html(risk), unsafe_allow_html=True)
+    c1, c2 = st.columns([7, 4], gap="medium")
+    with c1, st.container(key="kart_gorseller"):
+        st.html(card_title("Görüntü", "Orijinal, segmentasyon maskesi ve sınıf renkli işaretli hücreler."))
+        t1, t2, t3 = st.tabs(["İşaretli hücreler", "Orijinal", "Segmentasyon maskesi"])
+        with t1:
+            st.image(result["gorsel_kontur"], width="stretch")
+            st.html(legend_html())
+            st.caption("Numaralar hücre tablosundaki No; kontur rengi tahmin edilen sınıf.")
+        with t2:
+            st.image(result["gorsel_orijinal"], width="stretch")
+        with t3:
+            seg = result["segmentasyon"]
+            st.image(mask_overlay(result["on_isleme"]["renk_normalize"], seg["etiketler"]), width="stretch")
+            st.caption(f"{METHOD_NAMES[seg['yontem']]} çekirdek maskesi (renkli alan), renk normalize 256 px görüntü "
+                       "üzerinde.")
+    with c2:
+        with st.container(key="kart_dagilim"):
+            st.html(card_title("Hücre dağılımı", "Tahmin edilen sınıfa göre hücre sayısı."))
+            chart = class_donut(risk["hucre_sayilari"])
+            if chart is None:
+                st.caption("Hücre bulunamadı.")
+            else:
+                st.altair_chart(chart, width="stretch")
+            st.html(class_counts_html(risk["hucre_sayilari"]))
+        yorum = st.container(key="kart_yorum")
+    with yorum:
+        st.html(card_title("Yorum"))
+        st.markdown(f"**Baskın lösemi tipi:** {dominant_label(risk)}")
+        source = ("geliştirme setinden seçildi" if result["model"]["varsayilan"]
+                  else "bu modelin eğitim verisinden seçildi")
+        st.caption(f"Baskın tip yalnızca Orta/Yüksek riskte gösterilir. Risk eşikleri {source}. Yumuşak oran: "
+                   "hücrelerin ortalama P(ALL) + P(AML) değeri.")
+        st.markdown(f"**Güven durumu:** {risk['guven']}")
+        for reason in risk["guven_nedenleri"]:
+            st.markdown(f"- {reason}")
+        st.caption(DISCLAIMER)
 
 
-def page() -> None:
-    """Analiz sayfasını çizer."""
-    st.title("Lösemi Tarama — Analiz")
-    disclaimer()
-    model_key = choose_model()
-    try:
-        load_model_cached(model_key)
-    except Exception as exc:  # noqa: BLE001 — model dosyası yoksa sayfa anlaşılır mesajla durur
-        command = "`python -m src.classifier`" if model_key == DEFAULT_ANALYSIS_MODEL else "`python -m src.leukemiaattri son`"
-        st.error(f"Sınıflandırıcı yüklenemedi ({ANALYSIS_MODELS[model_key]['dosya']}): {exc}. {command} ile modeli "
-                 "üretin.")
-        return
+def cell_table(result: dict) -> None:
+    """
+    Hücre tablosu (No, sınıf, üç olasılık, kenar durumu).
 
+    Parametreler:
+        result: run_pipeline çıktısı.
+    """
+    table = result["hucreler"][["hucre_no", "sinif", "p_ALL", "p_AML", "p_Healthy", "kenara_degiyor"]]
+    st.dataframe(table.rename(columns={"hucre_no": "No", "sinif": "Sınıf", "p_ALL": "P(ALL)", "p_AML": "P(AML)",
+                                       "p_Healthy": "P(Healthy)", "kenara_degiyor": "Kenara değiyor"}),
+                 hide_index=True, width="stretch",
+                 column_config={c: st.column_config.NumberColumn(format="%.3f")
+                                for c in ("P(ALL)", "P(AML)", "P(Healthy)")})
+
+
+def single_image_tab(model_key: str) -> None:
+    """
+    Tek görüntü sekmesi: girdi kartı; analiz yoksa karşılama paneli; varsa adım şeridi, özet kartı, görüntü kartları,
+    sekmeli aşama ayrıntıları.
+
+    Parametreler:
+        model_key: Seçili sınıflandırıcı.
+    """
     choose_input(model_key)
     current = st.session_state.get(INPUT_KEY)
     if current is None:
-        st.info("Bir hazır örnek seçin veya görüntü yükleyin, ardından **Analiz et**'e basın.",
-                icon=":material/info:")
+        welcome_panel(model_key)
         return
-
     used_model = current.get("model", DEFAULT_ANALYSIS_MODEL)
-    st.subheader(f"Sonuçlar: {current['ad']}")
-    st.markdown(f"Kullanılan model: **{ANALYSIS_MODELS[used_model]['ad']}** — {ANALYSIS_MODELS[used_model]['aciklama']}")
-    if used_model != model_key:
-        st.info(f"Seçili model ({ANALYSIS_MODELS[model_key]['ad']}) bu analizdekinden farklı. Sonuçları bu modelle "
-                "görmek için **Analiz et**'e basın.", icon=":material/info:")
+    strip = st.empty()
     try:
-        result = analyze_with_progress(current["veri"], current["ad"], used_model)
+        result = analyze_with_progress(current["veri"], current["ad"], used_model, strip=strip)
     except ValueError as exc:
         st.error(str(exc), icon=":material/error:")
         return
@@ -343,13 +510,239 @@ def page() -> None:
                  icon=":material/error:")
         return
 
+    stem = Path(result["goruntu_adi"]).stem.replace(" ", "_")
+    result_header(f"Sonuçlar: {current['ad']}", used_model, model_key, "PDF raporu indir",
+                  pdf_bytes(f"{image_key(current['veri'])}_{used_model}", result), f"{stem}_rapor.pdf", "pdf_tek")
     show_status(result)
-    with st.expander("a) Ön işleme", icon=":material/tune:"):
+    show_result(result)
+    section_title("Aşama ayrıntıları", "Pipeline'ın her aşamasının ara çıktıları.")
+    tabs = st.tabs(["Ön işleme", "Segmentasyon", "Hücreler", "Hücre tablosu"])
+    with tabs[0]:
         show_preprocessing(result)
-    with st.expander("b) Segmentasyon", icon=":material/blur_on:"):
+    with tabs[1]:
         show_segmentation(result)
-    with st.expander("c) Hücreler", icon=":material/grid_view:"):
+    with tabs[2]:
         show_cells(result)
-    with st.expander("d) Sonuç", expanded=True, icon=":material/assignment:"):
-        show_result(result)
-    show_pdf_button(result, f"{image_key(current['veri'])}_{used_model}")
+    with tabs[3]:
+        cell_table(result)
+
+
+# ---------------------------------------------------------------------------
+# Hasta modu
+# ---------------------------------------------------------------------------
+
+def preview_grid(items: list[tuple[np.ndarray | None, str]], columns: int = PREVIEW_COLUMNS) -> None:
+    """
+    Küçük önizleme ızgarası (görüntü ve altında ad).
+
+    Parametreler:
+        items: (önizleme görüntüsü veya None, alt yazı) listesi.
+        columns: Satır başına önizleme.
+    """
+    for start in range(0, len(items), columns):
+        cols = st.columns(columns, gap="small")
+        for col, (thumb, text) in zip(cols, items[start:start + columns]):
+            with col:
+                if thumb is not None:
+                    st.image(thumb, width="stretch")
+                st.html(f"<div class='onizleme-ad'>{text}</div>")
+
+
+def choose_patient_input(model_key: str) -> None:
+    """
+    Aynı hastanın görüntülerini (hazır örneklerden çoklu seçim veya çoklu yükleme) ve hasta etiketini seçtirir; seçilen
+    görüntüleri önizleme ızgarasında gösterir; "Hasta analizi" ile seçimi oturum durumuna yazar.
+
+    Parametreler:
+        model_key: Seçili sınıflandırıcı (girdiyle birlikte saklanır).
+    """
+    images, thumbs = [], []
+    with st.container(key="kart_hasta_girdi"):
+        left, right = st.columns([3, 2], gap="large")
+        with left:
+            source = st.radio("Görüntü kaynağı", ["Hazır örneklerden seç", "Görüntü yükle"], horizontal=True,
+                              key="hasta_kaynak", captions=["Çoklu seçim (gösterim amaçlı)", "Birden çok dosya"])
+            if source == "Hazır örneklerden seç":
+                examples = example_images()
+                if examples.empty:
+                    st.error("Hazır örnek listesi bulunamadı (outputs/risk/ornek_secimi_kalibre.csv).")
+                    return
+                chosen = st.multiselect("Örnek görüntüler", examples.index,
+                                        format_func=lambda i: examples.loc[i, "metin"], key="hasta_ornekler",
+                                        placeholder="Bir veya daha fazla görüntü seçin")
+                st.caption("Hazır örnekler farklı hastalardan gelir; burada yalnızca hasta modunun gösterimi içindir.")
+                for i in chosen:
+                    path = examples.loc[i, "dosya_yolu"]
+                    data = example_bytes(path)
+                    if data is None:
+                        st.error(f"Örnek görüntü diskte yok: `{path}`.")
+                        continue
+                    images.append({"veri": data, "ad": Path(path).name})
+                    thumbs.append((example_thumbnail(path), Path(path).name))
+            else:
+                uploaded = st.file_uploader("Aynı hastaya ait kan yayması görüntüleri (JPG, PNG, TIF)",
+                                            type=UPLOAD_TYPES, accept_multiple_files=True, key="hasta_yukle")
+                images = [{"veri": u.getvalue(), "ad": u.name} for u in uploaded or []]
+                thumbs = [(bytes_thumbnail(img["veri"]), img["ad"]) for img in images]
+        with right:
+            label = st.text_input("Hasta etiketi (raporda görünür)", value="Hasta 1", key="hasta_etiketi",
+                                  max_chars=40,
+                                  help="Kimlik bilgisi girmeyin; yalnızca raporları ayırt etmek için kısa bir etiket.")
+            st.toggle(EXPERIMENTAL_TITLE, value=False, key=PATIENT_EXPERIMENTAL_KEY,
+                      help="Varsayılan olarak kapalı. Açılınca blast_tipi_v1 ile hasta düzeyi ALL/AML tahmini "
+                           "gösterilir ve PDF'e uyarısıyla eklenir.")
+            if st.button("Hasta analizi", type="primary", disabled=not images, icon=":material/play_arrow:",
+                         key="hasta_analiz_et", width="stretch"):
+                st.session_state[PATIENT_KEY] = {"goruntuler": images, "model": model_key,
+                                                  "etiket": label.strip() or "Hasta"}
+        if thumbs:
+            st.html(f"<div class='etiket-kucuk' style='margin-top:0.4rem'>Seçilen görüntüler ({len(thumbs)})</div>")
+            preview_grid(thumbs)
+
+
+def analyze_patient(images: list[dict], model_key: str) -> tuple[list[dict], list[dict], list[str]]:
+    """
+    Hastanın görüntülerini sırayla analiz eder; adım şeridi her görüntü için dolar.
+
+    Parametreler:
+        images: {veri, ad} listesi.
+        model_key: Sınıflandırıcı.
+
+    Döndürür:
+        (başarılı run_pipeline çıktıları, bunların {veri, ad} girdileri (aynı sırada), okunamayan görüntülerin hata
+        metinleri).
+    """
+    strip = st.empty()
+    results, done, errors = [], [], []
+    for i, img in enumerate(images, start=1):
+        note = f"Görüntü {i}/{len(images)}: {img['ad']}"
+        try:
+            results.append(analyze_with_progress(img["veri"], img["ad"], model_key, strip=strip, note=note,
+                                                 final=i == len(images)))
+            done.append(img)
+        except ValueError as exc:
+            errors.append(f"{img['ad']}: {exc}")
+        except Exception as exc:  # noqa: BLE001 — tek görüntünün hatası hasta analizini durdurmasın
+            errors.append(f"{img['ad']}: beklenmeyen hata ({type(exc).__name__}: {exc})")
+    strip.markdown(step_strip_html(len(PIPELINE_STEPS), f"{len(results)}/{len(images)} görüntü analiz edildi"),
+                   unsafe_allow_html=True)
+    return results, done, errors
+
+
+
+
+def experimental_blast(images: list[dict], results: list[dict], model_key: str) -> dict | None:
+    """
+    Deneysel hasta düzeyi blast tipini hesaplar (blast_tipi_v1; görüntü başına blast öznitelikleri önbellekli).
+
+    Parametreler:
+        images: Analiz edilen görüntülerin {veri, ad} listesi (results ile aynı sırada, başarılı olanlar).
+        results: run_pipeline çıktıları.
+        model_key: Blast adaylarını belirleyen sınıflandırıcı.
+
+    Döndürür:
+        patient_blast_type çıktısı; model yüklenemezse None.
+    """
+    try:
+        model, meta = load_blast_model_cached()
+    except Exception as exc:  # noqa: BLE001 — model dosyası yoksa yalnızca bu bölüm devre dışı kalır
+        st.error(f"Deneysel model yüklenemedi (blast_tipi_v1): {exc}. `python -m src.patient_level son` ile üretilir.",
+                 icon=":material/error:")
+        return None
+    with st.spinner("Blast adayları tipleniyor..."):
+        tables = [blast_rows_cached(image_key(img["veri"]), model_key, r) for img, r in zip(images, results)]
+        return patient_blast_type(tables, model, meta)
+
+
+def show_experimental(blast: dict) -> None:
+    """
+    Deneysel hasta düzeyi blast tipi kartı: sonuç, notlar ve sabit uyarı.
+
+    Parametreler:
+        blast: experimental_blast çıktısı.
+    """
+    with st.container(key="kart_deneysel"):
+        st.html(card_title(EXPERIMENTAL_TITLE, "blast_tipi_v1 · görüntü ortalamalarının ortalaması"))
+        st.markdown(f"Sonuç: **{blast_summary_text(blast)}**")
+        for note in blast_notes(blast):
+            st.caption(note)
+        st.warning(EXPERIMENTAL_WARNING, icon=":material/science:")
+
+
+def patient_tab(model_key: str) -> None:
+    """
+    Hasta modu sekmesi: girdi kartı (seçilen görüntülerin önizleme ızgarası); analizde adım şeridi, hasta özeti kartı,
+    yorum kartı, isteğe bağlı deneysel kart, görüntü tablosu kartı ve sonuç önizlemeleri; hasta PDF raporu.
+
+    Parametreler:
+        model_key: Seçili sınıflandırıcı.
+    """
+    st.html("<div class='bolum-not' style='margin:0.2rem 0 0.6rem'>Aynı hastaya ait birden çok görüntüdeki hücreler "
+            "tek havuzda birleştirilir; risk skoru tek görüntüdeki tanımın aynısıdır (anormal hücre / toplam hücre)."
+            "</div>")
+    choose_patient_input(model_key)
+    experimental = bool(st.session_state.get(PATIENT_EXPERIMENTAL_KEY, False))
+    current = st.session_state.get(PATIENT_KEY)
+    if current is None:
+        st.info("Görüntüleri seçin veya yükleyin, ardından **Hasta analizi**'ne basın.", icon=":material/info:")
+        return
+    used_model = current["model"]
+    results, ok_images, errors = analyze_patient(current["goruntuler"], used_model)
+    for e in errors:
+        st.error(e, icon=":material/error:")
+    if not results:
+        st.error("Hiçbir görüntü analiz edilemedi.", icon=":material/error:")
+        return
+    risk = patient_risk(results)
+    blast = experimental_blast(ok_images, results, used_model) if experimental else None
+    key = "_".join([image_key(img["veri"])[:12] for img in ok_images] + [used_model, str(blast is not None)])
+    name = current["etiket"].replace(" ", "_")
+    result_header(f"Hasta özeti: {current['etiket']} · {len(results)} görüntü", used_model, model_key,
+                  "Hasta raporu (PDF)", patient_pdf_bytes(key, results, risk, current["etiket"], blast),
+                  f"{name}_hasta_rapor.pdf", "pdf_hasta")
+    if risk["risk_seviyesi"] == RISK_NO_CELL_LEVEL:
+        st.error("Görüntülerin hiçbirinde hücre çekirdeği bulunamadı; risk **değerlendirilemedi**.",
+                 icon=":material/error:")
+    st.markdown(summary_card_html(risk, unit="hasta"), unsafe_allow_html=True)
+    if blast is not None:
+        show_experimental(blast)
+    left, right = st.columns([3, 2], gap="medium")
+    with left, st.container(key="kart_hasta_tablo"):
+        st.html(card_title("Görüntü başına sonuçlar", "Her satır bir görüntü; hasta özeti bu görüntülerin "
+                                                      "hücrelerinin toplamıdır."))
+        table = image_table(results, blast)
+        st.dataframe(table, hide_index=True, width="stretch",
+                     column_config={"Anormal oran": st.column_config.NumberColumn(format="percent"),
+                                    "Ort. P(ALL)": st.column_config.NumberColumn(format="%.3f")})
+    with right, st.container(key="kart_hasta_yorum"):
+        st.html(card_title("Hücre dağılımı ve yorum"))
+        chart = class_donut(risk["hucre_sayilari"], height=170)
+        if chart is not None:
+            st.altair_chart(chart, width="stretch")
+        st.markdown(f"**Baskın lösemi tipi (hücre sayımı):** {dominant_label(risk)}")
+        st.markdown(f"**Güven durumu:** {risk['guven']}")
+        for reason in risk["guven_nedenleri"]:
+            st.markdown(f"- {reason}")
+        st.caption("Risk eşikleri tek görüntü için seçildi; hasta düzeyinde ayrıca doğrulanmadı."
+                   + (f" {risk['hucresiz_goruntu']} görüntüde hücre bulunamadı." if risk["hucresiz_goruntu"] else ""))
+        st.caption(DISCLAIMER + (" PDF'te deneysel bölüm uyarısıyla yer alır." if blast is not None else ""))
+    with st.container(key="kart_hasta_onizleme"):
+        st.html(card_title("Görüntü önizlemeleri", "Hücre çekirdeği konturları sınıf renkleriyle."))
+        preview_grid([(r["gorsel_kontur"], f"{i}. {r['goruntu_adi']} — {r['risk']['risk_seviyesi']}, "
+                                           f"{fmt_pct(r['risk']['anormal_oran'])}")
+                      for i, r in enumerate(results, start=1)], columns=4)
+        st.html(legend_html())
+
+
+def page() -> None:
+    """Analiz sayfasını çizer: başlık ve uyarı şeridi, model kartları, Tek görüntü ve Hasta modu sekmeleri."""
+    page_header()
+    section_title("Sınıflandırıcı model")
+    model_key = choose_model()
+    if ensure_model(model_key) is None:   # hata veya zaman aşımında açık mesaj ve "Yeniden dene" gösterildi
+        return
+    single, patient = st.tabs(["Tek görüntü", "Hasta modu (çoklu görüntü)"])
+    with single:
+        single_image_tab(model_key)
+    with patient:
+        patient_tab(model_key)

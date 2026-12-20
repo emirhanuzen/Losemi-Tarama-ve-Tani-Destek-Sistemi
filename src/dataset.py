@@ -98,8 +98,10 @@ CLOSEUP_MIN_LARGEST = 0.03
 CLOSEUP_MIN_DOMINANCE = 0.6
 CLOSEUP_MIN_SOLIDITY = 0.85
 
-# Grafik renkleri (dataviz referans paletinin ilk üç kategorik slotu; renk körlüğü için doğrulanmış)
-CLASS_COLORS = {"ALL": "#2a78d6", "AML": "#eb6834", "Healthy": "#1baf7a"}
+# Sınıf renkleri (arayüz, grafikler ve PDF aynı seti kullanır): arayüzün gök mavisi paletiyle uyumlu yumuşak tonlar —
+# ALL mısır çiçeği mavisi, AML mercan, Healthy nane yeşili. Ana renkten (#249edc) ton olarak ayrışır; pembe-mor kan
+# yayması üzerinde kontur olarak hâlâ seçilebilecek kadar doygun bırakıldı (çok açık pastel konturda kaybolur).
+CLASS_COLORS = {"ALL": "#5b84d6", "AML": "#ec8a5e", "Healthy": "#3db48a"}
 TEXT_PRIMARY, TEXT_SECONDARY, SURFACE = "#0b0b0b", "#52514e", "#fcfcfb"
 
 

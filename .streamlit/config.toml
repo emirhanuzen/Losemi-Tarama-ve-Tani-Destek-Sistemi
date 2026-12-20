@@ -1,14 +1,50 @@
 # Streamlit arayüz ayarları (streamlit run app/streamlit_app.py proje kökünden çalıştırılınca okunur).
-# Sayfa başlığı app/streamlit_app.py içindeki st.set_page_config ile verilir.
+# Sayfa başlığı app/streamlit_app.py içindeki st.set_page_config ile verilir; kart, şerit ve akış diyagramı gibi
+# tema dışı görünüm ayrıntıları app/stil.css içindedir.
 
 [theme]
+# Yalnızca açık tema. Tasarım dili: çok açık mavi zemin, canlı mavi ana renk, koyu mavi hover tonu, gök mavisi vurgu,
+# geometrik başlık yazısı + okunaklı gövde yazısı, hap biçimli butonlar, yumuşak iki katmanlı gölgeli kartlar
+# (ayrıntılar app/stil.css). Tıbbi ve yumuşak görünüm için saf siyah metin ve sert kenarlıklar kullanılmaz.
 base = "light"
-# Vurgu rengi: sınıf renklerinden (ALL mavi, AML turuncu, Healthy yeşil) ayrışan koyu petrol mavisi
-primaryColor = "#1f5f7a"
-backgroundColor = "#fcfcfb"          # PDF rapor ve figürlerdeki zemin rengi
-secondaryBackgroundColor = "#f4f3ef" # PDF özet kutusunun rengi
-textColor = "#0b0b0b"
-font = "sans serif"
+# Ana renk canlı mavi (#1a6fd6): butonlar, seçili kartlar, sekmeler, radyo düğmeleri, bağlantılar.
+# Sınıf renklerinden (ALL mısır çiçeği mavisi, AML mercan,
+# Healthy nane yeşili; src/dataset.py) ve risk renklerinden ton olarak ayrışır.
+primaryColor = "#1a6fd6"
+backgroundColor = "#f4f8fd"          # çok açık mavi zemin; üst köşelerde yumuşak mavi ışık halkaları (stil.css)
+secondaryBackgroundColor = "#eaf1fb" # giriş alanları, sekme zemini
+textColor = "#0f1f3a"                # lacivert-siyah: saf siyahtan yumuşak, kontrast AA üstünde
+borderColor = "#dfe7f3"
+showWidgetBorder = true
+linkColor = "#1a6fd6"
+linkUnderline = false
+# Gövde Lato, başlıklar Figtree (geometrik, yuvarlak hatlı; Google Fonts). Bağlantı yoksa sans-serif'e düşer.
+font = "Lato:https://fonts.googleapis.com/css2?family=Lato:wght@400;700&display=swap, sans-serif"
+headingFont = "Figtree:https://fonts.googleapis.com/css2?family=Figtree:wght@600;700;800&display=swap, sans-serif"
+baseFontSize = 15
+headingFontSizes = ["2.4rem", "1.45rem", "1.15rem", "1rem", "0.95rem", "0.9rem"]
+headingFontWeights = [700, 700, 700, 700, 700, 700]
+baseRadius = "0.75rem"               # 12 px kart ve giriş köşeleri
+buttonRadius = "full"                # hap biçimli butonlar
+dataframeHeaderBackgroundColor = "#f0f5fc"
+metricValueFontSize = "1.6rem"
+# Rozet ve renkli metin renkleri: varsayılanlardan daha doygun zemin + koyu yazı (model kartı rozetleri okunaklı olsun)
+blueBackgroundColor = "#c2dbff"
+blueTextColor = "#0b3d91"
+greenBackgroundColor = "#b5ebd0"
+greenTextColor = "#0b6b3f"
+orangeBackgroundColor = "#ffd4a3"
+orangeTextColor = "#8a4300"
+redBackgroundColor = "#ffc7ce"
+redTextColor = "#9b1c2c"
+grayBackgroundColor = "#d6e0ee"
+grayTextColor = "#334155"
+
+[theme.sidebar]
+# Kenar çubuğu stil.css'te yarı saydam beyaz + bulanıklık olarak çizilir; bu değerler o katmanın altındaki tabandır.
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#eaf1fb"
+borderColor = "#dfe7f3"
 
 [server]
 headless = true

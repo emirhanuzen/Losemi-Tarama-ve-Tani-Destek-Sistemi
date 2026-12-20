@@ -384,7 +384,8 @@ def summary_table(risk: dict, styles: dict) -> Table:
     counts = risk["hucre_sayilari"]
     dom = dominant_label(risk)
     reasons = "<br/>".join(f"• {r}" for r in risk["guven_nedenleri"]) or "Güven bayrağı yok."
-    level_colors = {"Düşük": "#1baf7a", "Orta": "#d9a400", "Yüksek": "#c0392b", RISK_NO_CELL_LEVEL: "#52514e"}
+    # Arayüzdeki risk rozetiyle aynı renkler (app/ortak.py RISK_COLORS); Düşük, Healthy sınıf rengi
+    level_colors = {"Düşük": CLASS_COLORS["Healthy"], "Orta": "#e3a01b", "Yüksek": "#d1495b", RISK_NO_CELL_LEVEL: "#52514e"}
     level = f"<font color='{level_colors[risk['risk_seviyesi']]}'><b>{risk['risk_seviyesi']}</b></font>"
     low, high = risk["esikler"]
     p = lambda text: Paragraph(text, styles["metin"])  # noqa: E731 (kısa yardımcı)

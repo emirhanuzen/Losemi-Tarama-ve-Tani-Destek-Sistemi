@@ -28,3 +28,6 @@ reports/*
 
 # Yol dönüşümü öncesi CSV yedekleri
 *.bak
+
+# Yerel tasarım referansı (repoya girmez)
+DESIGN-snowflake.md
