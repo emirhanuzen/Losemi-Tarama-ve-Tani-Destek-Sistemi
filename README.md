@@ -612,21 +612,41 @@ bir araştırma modelidir: dört veri kaynağıyla eğitildi, farklı laboratuva
 ancak görülmemiş laboratuvarlarda ALL/AML ayrımı sınırlı. v4 kendi risk eşiklerini kullanır (0.07 / 0.51). PDF
 raporda kullanılan model yazar. Komut satırında: `python -m src.pipeline --goruntu <yol> --model v4 --pdf`.
 
+Arayüz açık temalı ve mavi tonludur (ana renk `#1a6fd6`): her sayfanın üstünde mavi gradyanlı bir başlık bandı, çok açık mavi zemin üzerinde beyaz kartlar, hap biçimli butonlar, sekmeler ve rozetler. ALL / AML / Healthy renkleri grafiklerde, hücre konturlarında ve PDF'te aynıdır (`src.dataset.CLASS_COLORS`).
+
 | Sayfa | İçerik |
 |---|---|
-| **Analiz** | Sınıflandırıcı seçimi (varsayılan v2; v4 araştırma modeli, açıklamasıyla); görüntü yükleme (JPG, PNG, TIF) veya 7 hazır örnekten seçim; ön işleme, segmentasyon (üç yöntemin karşılaştırması dahil), hücre ızgarası (seçilen hücrenin öznitelikleri ve sınıf olasılıkları), sonuç ve PDF rapor indirme |
-| **Model Performansı** | Model karşılaştırması, kilitli test, risk seviyesi, ablasyon, öğrenme eğrisi, kalibrasyon, sızıntı düzeltmesi, dış doğrulama, LOSO ve LeukemiaAttri |
+| **Analiz** | Mavi gradyanlı hero alanı (proje adı, açıklama; `outputs/` CSV'lerinden yarı saydam dört metrik kartı: Kaggle test F1, veri kaynağı / ülke, deneysel hasta düzeyi ALL/AML, öznitelik sayısı) ve klinik uyarı; rozetli sınıflandırıcı kartları (varsayılan v2; v4 araştırma modeli; rozetler: eğitim kaynağı sayısı, Kaggle F1, dış veri özgüllüğü). **Tek görüntü** sekmesi: görüntü yükleme (JPG, PNG, TIF) veya 7 hazır örnekten seçim; boş durumda büyük yükleme alanı ve tıklanınca analizi başlatan örnek önizlemeleri; ikonlu adım şeridi (Ön işleme → Segmentasyon → Hücre çıkarma → Öznitelik → Sınıflandırma → Risk raporu); yarım daire risk göstergeli özet kartı (risk seviyesi, anormal hücre oranı, toplam hücre, güven), düşük güven için sarı uyarı kartı, hücre dağılımı halka grafiği, sekmeli görüntü kartı (işaretli hücreler / orijinal / segmentasyon maskesi), aşama ayrıntıları (ön işleme, segmentasyon ve üç yöntemin karşılaştırması, hücre ızgarası) ve PDF rapor. **Hasta modu** sekmesi: aynı hastanın birden çok görüntüsü (çoklu yükleme veya hazır örneklerden çoklu seçim), hücreler birleştirilerek hasta düzeyi risk, görüntü başına tablo, önizlemeler, hasta PDF raporu; isteğe bağlı (varsayılan kapalı) deneysel hasta düzeyi blast tipi |
+| **Model Performansı** | Başlık bandının altında üç modelin özeti (v2, v4, blast_tipi_v1: görev, başarılı olduğu yer, sınırlama; sayılar `outputs/` CSV'lerinden) ve v2 / v4 anormal hücre tespiti grafiği (LeukemiaAttri TEST); LOSO ve LA TEST tablolarının yanında grafikleri; ardından model karşılaştırması, kilitli test, risk seviyesi, ablasyon, öğrenme eğrisi, kalibrasyon, sızıntı düzeltmesi, dış doğrulama, LOSO ve LeukemiaAttri |
 | **Yöntem** | Akış şeması ve ön işleme, segmentasyon ve öznitelik aşamalarının karşılaştırma figürleri |
 | **Hakkında** | Proje özeti, veri kaynakları, kısıtlar ve kaynakça |
 
+**Hasta modu.** Aynı hastaya ait görüntüler birlikte analiz edilir. Tüm hücreler tek havuzda birleştirilir; hasta
+düzeyi risk skoru tek görüntüdeki tanımın aynısıdır (anormal hücre / toplam hücre, seçili modelin eşikleri). Bu eşikler
+tek görüntü için seçildi; hasta düzeyinde ayrıca doğrulanmadı. **"Baskın lösemi tipi (deneysel, hasta düzeyi)"**
+anahtarı varsayılan olarak kapalıdır. Açılınca `blast_tipi_v1` (Adım 12), seçili sınıflandırıcının ALL/AML dediği
+hücreleri blast adayı olarak alır. Bu hücreleri Adım 12'deki ALL-IDB1 dış tiplemesiyle aynı yoldan ölçer (eritrosit
+30 px ölçeği, v2 sitoplazma maskesi) ve görüntü ortalamalarının ortalamasıyla birleştirir. Yanında şu uyarı gösterilir:
+model yalnızca LeukemiaAttri laboratuvarında, uzman işaretli hücrelerle doğrulandı (31 hastada 27 doğru); arayüzün kendi
+segmentasyonuyla ve başka laboratuvarlarda doğrulanmadı; AML yönüne kayma bilinen bir sınırlamadır. Kaggle örnekleri
+256 px olduğundan eritrosit çapı ~10 px'tir (model 30 px ile eğitildi); arayüz bu durumda düşük çözünürlük notu düşer.
+
+#### Ekran görüntüleri
+
 ![Analiz sayfası](docs/ekranlar/analiz_sonuc.png)
-*Analiz sayfası: sınıf renkli hücre konturları, risk seviyesi ve baskın lösemi tipi.*
+*Tek görüntü sonucu: PDF butonlu sonuç başlığı, yarım daire risk göstergeli özet kartı, sınıf renkli hücre konturları ve hücre dağılımı halka grafiği.*
 
 ![Hücre ayrıntısı](docs/ekranlar/analiz_hucreler.png)
-*Hücre ızgarası ve seçilen hücrenin öznitelikleri ile sınıf olasılıkları.*
+*Aşama ayrıntıları → Hücreler: her çekirdeğin kırpımı, tahmin edilen sınıfı ve olasılığı.*
+
+![Hasta modu](docs/ekranlar/hasta_modu.png)
+*Hasta modu (3 hazır örnek): birleşik hasta risk özeti, görüntü başına tablo ve hücre dağılımı.*
+
+![Hasta modu, deneysel bölüm](docs/ekranlar/hasta_deneysel.png)
+*Deneysel hasta düzeyi blast tipi (varsayılan kapalı) ve doğrulama sınırlarını anlatan uyarı kutusu.*
 
 ![Model performansı](docs/ekranlar/performans.png)
-*Model performansı sayfası.*
+*Model Performansı: üç modelin özeti ve LeukemiaAttri TEST'te v2 / v4 anormal hücre tespiti grafiği.*
 
 ## Proje yapısı
 
@@ -634,7 +654,8 @@ raporda kullanılan model yazar. Komut satırında: `python -m src.pipeline --go
 ├── app/
 │   ├── streamlit_app.py         Streamlit arayüzü (giriş noktası, sayfa gezinmesi)
 │   ├── sayfa_*.py               Analiz, Model Performansı, Yöntem, Hakkında sayfaları
-│   └── ortak.py                 Önbellekli analiz, PDF, görsel ve tablo yardımcıları
+│   ├── ortak.py                 Önbellekli analiz, PDF, görsel ve tablo yardımcıları, başlık, adım şeridi, kartlar
+│   └── hasta.py                 Hasta modu: görüntüleri birleştirme, deneysel blast tipi, hasta PDF raporu
 ├── data/
 │   ├── raw/                     Ham görüntüler (repoya eklenmez)
 │   └── processed/               İndeksler, hücre kırpımları, öznitelik tabloları, veri ayrımı

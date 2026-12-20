@@ -3191,3 +3191,109 @@ LA TEST seçimde kullanılmadı. Seçilen tek yapılandırma LA TRAIN'in tamamı
 ![Blast sayısı eğrisi](../outputs/hasta_tani/blast_sayisi_egrisi.png)
 ![Sitoplazma düzeltmesinin etkisi](../outputs/hasta_tani/sitoplazma_etkisi.png)
 ![Birinci aşama etiket tahmini](../outputs/hasta_tani/etiket_tahmini.png)
+
+## Arayüz iyileştirmesi — Hasta modu ve görsel düzen
+
+### Ne yapıldı
+- **Hasta modu** (Analiz sayfasında ikinci sekme): aynı hastanın birden çok görüntüsü yüklenir veya hazır örneklerden
+  çoklu seçilir. Tüm görüntülerdeki hücreler tek havuzda birleştirilir: toplam hücre, ALL/AML/Healthy sayıları, hasta
+  düzeyi anormal hücre oranı ve risk seviyesi. Görüntü başına sonuçlar tabloda, hasta özeti üstte. Hasta PDF raporu
+  her görüntünün küçük önizlemesini ve hasta özetini içerir.
+- **Deneysel bölüm** (varsayılan kapalı): "Baskın lösemi tipi (deneysel, hasta düzeyi)", `blast_tipi_v1` ile Adım 12'deki
+  birleştirme (görüntü ortalamalarının ortalaması). Uyarı arayüzde ve PDF'te aynı metinle gösterilir.
+- **Görsel düzen:** başlık alanı (proje adı, tek cümlelik açıklama, klinik uyarı), analiz ilerledikçe dolan yatay adım
+  şeridi (Ön işleme → Segmentasyon → Öznitelik → Sınıflandırma → Risk), dört metrik kartı (risk seviyesi, anormal hücre
+  oranı, toplam hücre, güven). Model Performansı sayfasının üstünde üç modelin özeti; sayılar `outputs/` CSV'lerinden.
+- Algoritmalar ve modeller değişmedi; yeni kod yalnızca `app/` altında (`app/hasta.py`).
+
+### Kısa teori
+- Hasta düzeyi risk, tek görüntüdeki tanımın havuzlanmış hâlidir: anormal hücre / toplam hücre. Risk eşikleri tek
+  görüntü için seçildi; hasta düzeyinde ayrıca doğrulanmadı.
+- Deneysel tipte blast adayı = seçili sınıflandırıcının ALL/AML dediği hücreler. Bu hücreler Adım 12'deki ALL-IDB1 dış
+  tiplemesiyle aynı yoldan ölçülür: eritrosit 30 px ölçeği, v2 sitoplazma maskesi, çekirdeği kırpım kenarına değen
+  hücreler dışlanır. Hücre P(ALL) görüntü içinde, sonra görüntüler arasında ortalanır; skor > 0,5 → ALL.
+
+### Sonuçlar
+- `python -m tests.test_arayuz`: tüm kontroller geçti (25 sn, önbellek dolu). Hasta modunda özet, arayüz dışında aynı
+  fonksiyonlarla hesaplananla aynı (v2, 3 görüntü: 44 hücre, Yüksek; v4, 7 görüntü: 62 hücre, Yüksek). Deneysel bölüm
+  varsayılan olarak kapalı; açılınca tanı ve uyarı görünüyor, PDF geçerli. Okunamayan görüntü hasta analizini durdurmuyor.
+- **Sınırlama (gözlem):** Kaggle hazır örnekleri 256 px, eritrosit ~9-16 px (model 30 px ile eğitildi). Deneysel tip,
+  ALL örneklerinde de AML veriyor (ör. ALL görüntülerinin ortalama P(ALL) değeri 0,20 ve 0,38). Arayüz bu durumda düşük
+  çözünürlük notu gösteriyor. Bu, Adım 12'deki "başka laboratuvarda AML'ye kayma" sonucuyla tutarlı.
+
+## Arayüz iyileştirmesi — Model yükleme ve zengin sonuç ekranı
+
+### Ne yapıldı
+- **Model yükleme:** "Model yükleniyor..." yazısının takılmasının nedeni Windows'ta Smart App Control'ün scikit-learn'ün
+  derlenmiş `.pyd` dosyalarını engellemesiydi. Model eskiden sayfanın ana iş parçacığında yükleniyordu ve hata önbelleğe
+  alınmadığı için bekleme her yeniden çalıştırmada tekrarlanıyordu. Şimdi model ayrı bir iş parçacığında yükleniyor.
+  Varsayılan model (v2) uygulama açılırken arka planda yüklenmeye başlıyor. Sayfa en fazla 90 sn bekliyor. Hata ya da
+  zaman aşımında nedeni ve çözümü yazılıyor (dosya yok, scikit-learn kurulu değil, DLL engeli → WSL'den çalıştırın,
+  sürüm uyumsuz) ve "Yeniden dene" butonu çıkıyor. WSL'de ilk yükleme ~2 sn sürüyor: sklearn içe aktarma 1,2 sn,
+  pipeline modülleri 0,65 sn, model dosyası 0,1 sn.
+- **Hero alanı:** başlık, açıklama ve dört metrik kartı: Kaggle test F1, veri kaynağı / ülke, hasta düzeyi ALL/AML
+  (deneysel), öznitelik sayısı. Değerler `outputs/` CSV'lerinden okunuyor; okunamayan kart gizleniyor.
+- **İşlem hattı şeridi:** altı ikonlu adım (Ön işleme → Segmentasyon → Hücre çıkarma → Öznitelik → Sınıflandırma →
+  Risk raporu). Analiz sırasında etkin adım vurgulanıyor.
+- **Sonuç ekranı:** yarım daire risk göstergesi (eşiklere göre renkli bölgeler, ibre = anormal hücre oranı), hücre
+  dağılımı halka grafiği, sekmeli görüntü kartı (işaretli hücreler / orijinal / segmentasyon maskesi), düşük güven için
+  sarı uyarı kartı, belirgin PDF butonu.
+- **Model kartları:** her kartta rozetler: eğitim kaynak sayısı, Kaggle F1 (v4 için Kaggle testinin eğitim dışında
+  kaldığı LOSO katı), LeukemiaAttri TEST (Pakistan) sağlıklı hücre özgüllüğü.
+- **Kenar çubuğu:** sistem durumu; her model için renkli nokta (yeşil hazır, gri yüklenmedi, kırmızı hata), yükleme
+  süresi, scikit-learn sürümü.
+- **Boş durum:** büyük, ortalanmış yükleme alanı ve tıklanınca analizi başlatan hazır örnek önizlemeleri. Hazır örnekler
+  yalnızca kaynağı "bilinmiyor" olan Kaggle görüntüleri.
+- **Renkler:** ALL / AML / Healthy renkleri tek yerden (`src.dataset.CLASS_COLORS`) geliyor: grafikler, CSS ve PDF aynı.
+- **Model Performansı:** v2 ve v4 anormal hücre tespiti (LA TEST) grafiği ve tablosu, LOSO sonuçları grafiği, LA TEST
+  v2 / v3 / v4 grafiği (hasta bootstrap güven aralığıyla). Grafikler Streamlit ile gelen Altair ile çizildi; yeni
+  bağımlılık eklenmedi.
+- Algoritmalar ve modeller değişmedi; varsayılan model v2_kalibre.
+
+### Sonuçlar
+- `python -m tests.test_arayuz` (WSL): tüm kontroller geçti (29 sn). Yeni kontroller: hero kartları CSV değerleriyle
+  aynı, kenar çubuğunda v2 hazır, rozetler, boş durum şeridi, hazır örneklerin kaynağı, önizlemeye tıklayınca analiz.
+  Model yükleme hataları için de kontroller eklendi: dosyası olmayan model 0,1 sn'de açık hata veriyor; takılan yükleme
+  sınırda (testte 1 sn) duruyor.
+
+## Arayüz iyileştirmesi — Yumuşak tasarım dili ve tıbbi arka plan deseni
+
+### 1. Ne yapıldı
+- Arayüz yeni bir tasarım diline geçirildi: beyaz ve soğuk gri yüzeyler, tek gök mavisi vurgu (`#249edc`) ve derin mavi
+  ikinci ton (`#11567f`), başlıklarda Figtree, gövdede Lato, hap biçimli butonlar ve sekmeler, 16–24 px köşeli kartlar,
+  geniş ve yumuşak iki katmanlı gölgeler (`app/stil.css`, `.streamlit/config.toml`). Yalnızca açık tema.
+- Sayfanın arkasına elle çizilmiş SVG tıbbi desen eklendi (`app/gorseller/`): ortası açık halka biçimli eritrositler,
+  mor çekirdekli lökositler ve bir köşede DNA sarmalı. Desen 0,08–0,10 saydamlıkta; iki katmandaki birkaç hücre 48 ve
+  60 sn'lik döngülerle çok yavaş süzülür, `prefers-reduced-motion` açıkken animasyon kapanır.
+- SVG'ler `app/ortak.py` `generated_css` ile base64 data URI olarak CSS değişkenlerine gömülür; dış kaynaklı görsel yoktur.
+- Kartlar, kenar çubuğu, adım şeridi, özet ve sekmeler yarı saydam beyaz + `backdrop-filter: blur` ile çizilir; desen
+  okunurluğu bozmaz. Hero alanında açık mavi → beyaz gradyan ve sağda soluk bir lökosit/DNA illüstrasyonu var.
+- Sınıf renkleri palete uyumlu yumuşak tonlara çekildi (`src.dataset.CLASS_COLORS`: ALL `#5b84d6`, AML `#ec8a5e`,
+  Healthy `#3db48a`); arayüz, grafikler, işaretli hücre konturları ve PDF aynı seti kullanır. Risk renkleri arayüz ve PDF'te
+  aynıdır (Düşük = Healthy yeşili, Orta `#e3a01b`, Yüksek `#d1495b`).
+
+### 2. Kısa teori
+- Yarı saydam yüzey + arka plan bulanıklığı (glassmorphism) desenin yüksek frekanslı ayrıntısını metnin arkasında
+  yumuşatır; kontrast metin ile kart zemini arasında kalır, desenle değil.
+- Hareket azaltma medya sorgusu, vestibüler hassasiyeti olan kullanıcılar için erişilebilirlik gereğidir.
+
+### 3. Sonuçlar
+- `python -m tests.test_arayuz` (WSL): tüm kontroller geçti (7 örnek × 2 model, hasta modu, hatalı girdiler, görünüm
+  öğeleri, model yükleme hataları).
+
+## Arayüz iyileştirmesi — Mavi tema ve gradyan hero
+
+### 1. Ne yapıldı
+- Ana renk canlı mavi `#1a6fd6`, koyu ton `#0b3d91` (hover, vurgulu metin), vurgu gök mavisi `#38bdf8`. Seçili model
+  kartı, aktif sekme, radyo düğmeleri, bağlantılar ve kenar çubuğundaki aktif menü öğesi bu maviyle çizilir.
+- Analiz sayfasının hero alanı ve diğer sayfaların başlık bandı koyu-orta mavi gradyan (`#0b3d91 → #1a6fd6 → #38bdf8`)
+  üstünde beyaz metinle gösterilir; metrik kartları yarı saydam beyaz cam kart. Sağ kenarda elle çizilmiş, net çizgili
+  yarı saydam beyaz DNA sarmalı ve iki hücre (`app/gorseller/hero_illustrasyon.svg`).
+- Sayfadaki dağınık hücre deseni kaldırıldı. Yerine çok açık mavi zemin (`#f4f8fd`), üst köşelerde iki büyük yumuşak mavi
+  ışık halkası ve 0,04 saydamlıkta nokta ızgara geldi.
+- Butonlar mavi gradyanlı ve hover'da hafifçe yükselir; kartların gölgesi hover'da artar; rozetler dolgulu hap
+  biçiminde; klinik uyarı kutusu açık mavi zeminli. Bölüm başlıkları 23 px / 700, bloklar arası boşluk artırıldı.
+- Sınıf renkleri (ALL/AML/Healthy) değişmedi; grafiklerde okunaklı kalır.
+
+### 2. Sonuçlar
+- `python -m tests.test_arayuz` (WSL): tüm kontroller geçti.
