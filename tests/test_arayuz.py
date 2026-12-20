@@ -45,6 +45,9 @@ PAGES = ["sayfa_analiz", "sayfa_performans", "sayfa_yontem", "sayfa_hakkinda"]
 TIMEOUT = 300   # sn; ilk analizde model yükleme ve büyük görüntüler (2592x1944) dahil
 INPUT_KEY = "analiz_girdisi"
 MODEL_KEY = "model_secimi"
+MODE_KEY = "analiz_modu"
+PATIENT_MODE = "Hasta modu (çoklu görüntü)"
+EXTRA_BUTTON = "ek_analiz_dugme"
 PATIENT_KEY = "hasta_girdisi"
 SINGLE_PDF_LABEL = "PDF raporu indir"
 PATIENT_PDF_LABEL = "Hasta raporu (PDF)"
@@ -361,6 +364,24 @@ def patient_shown(at: AppTest) -> dict:
             "pdf": pdf_from_button(at, PATIENT_PDF_LABEL)}
 
 
+def extra_card_state(at) -> tuple[str | None, str | None]:
+    """
+    Ek analiz kartının (blast_tipi_v1) sayfadaki durumu.
+
+    Parametreler:
+        at: Çalıştırılmış AppTest.
+
+    Döndürür:
+        (data-acik, data-mod) değerleri; kart yoksa (None, None).
+    """
+    import re
+
+    card = next((b for b in html_bodies(at) if "class='ek-kart'" in b), "")
+    on = re.search(r"data-acik='(\w+)'", card)
+    mode = re.search(r"data-mod='(\w+)'", card)
+    return (on.group(1) if on else None), (mode.group(1) if mode else None)
+
+
 def check_patient(model_key: str, n_examples: int | None) -> list[str]:
     """
     Hasta modunu hazır örneklerden çoklu seçimle dener: özet, görüntü tablosu, deneysel bölüm (kapalı / açık) ve PDF.
@@ -383,13 +404,14 @@ def check_patient(model_key: str, n_examples: int | None) -> list[str]:
     start = time.time()
     at = AppTest.from_file(APP, default_timeout=TIMEOUT).run()
     at.radio(key=MODEL_KEY).set_value(model_key)
+    at.radio(key=MODE_KEY).set_value(PATIENT_MODE).run()
     at.radio(key="hasta_kaynak").set_value("Hazır örneklerden seç").run()
     at.multiselect(key="hasta_ornekler").set_value(chosen).run()
     at.button(key="hasta_analiz_et").click()
     at.run(timeout=TIMEOUT)
     found = problems(at)
     off = patient_shown(at)
-    ok_off = (off["deneysel_sonuc"] is None and not off["uyari"] and not at.toggle(key="hasta_deneysel").value
+    ok_off = (off["deneysel_sonuc"] is None and not off["uyari"] and extra_card_state(at)[0] == "hayir"
               and off["pdf"] is not None and b"blast_tipi_v1" not in off["pdf"])
     ok_sum = (off["risk"] == risk["risk_seviyesi"] and off["toplam_hucre"] == risk["toplam_hucre"]
               and off["satir"] == len(paths))
@@ -406,7 +428,7 @@ def check_patient(model_key: str, n_examples: int | None) -> list[str]:
     if not strip_done(at):
         errors.append(f"hasta {model_key}: adım şeridi tamamlanmış görünmüyor")
 
-    at.toggle(key="hasta_deneysel").set_value(True).run(timeout=TIMEOUT)
+    at.button(key=EXTRA_BUTTON).click().run(timeout=TIMEOUT)   # ek analiz kartı: tek kontrol noktası
     found = problems(at)
     on = patient_shown(at)
     expected = f"Sonuç: **{blast_summary_text(blast)}**"
@@ -437,6 +459,7 @@ def check_patient_bad_image() -> list[str]:
     row = example_images().iloc[0]
     good = {"veri": example_bytes(row["dosya_yolu"]), "ad": Path(row["dosya_yolu"]).name}
     at = AppTest.from_file(APP, default_timeout=TIMEOUT).run()
+    at.session_state[MODE_KEY] = PATIENT_MODE
     at.session_state[PATIENT_KEY] = {"goruntuler": [{"veri": b"bozuk", "ad": "bozuk.png"}, good], "model": "v2",
                                      "etiket": "Deneme"}
     at.run(timeout=TIMEOUT)
@@ -531,6 +554,32 @@ def check_layout() -> list[str]:
           f"tıklanabilir önizleme {len(thumbs)}")
     if not safe or len(thumbs) != len(examples):
         errors.append(f"hazır örnekler: güvenli {safe}, önizleme {len(thumbs)}/{len(examples)}")
+
+    import re
+
+    extra = next((b for b in bodies if "class='ek-kart'" in b), "")
+    on, mode = extra_card_state(at)
+    n_pills = len(re.findall(r"class='hap hap-(?:turuncu|mor|gri)'", extra))
+    blast_row = "data-model='blast_tipi_v1' data-durum='kapali'" in status
+    extra_ok = (on == "hayir" and mode == "tek" and "Hasta modunda kullanılır" in extra and n_pills == 4
+                and f"Hasta düzeyi {fmt_dec(patient_level_score()[0])}" in extra and blast_row)
+    print(f"  ek analiz kartı (Tek görüntü modunda): {'OK' if extra_ok else 'HATALI'} (kapalı, soluk, {n_pills} rozet, "
+          f"kenar çubuğu satırı {'var' if blast_row else 'YOK'})")
+    if not extra_ok:
+        errors.append(f"ek analiz kartı: açık {on}, mod {mode}, rozet {n_pills}, kenar satırı {blast_row}")
+    at.button(key=EXTRA_BUTTON).click().run(timeout=TIMEOUT)
+    on, mode = extra_card_state(at)
+    side = next((b for b in html_bodies(at) if "durum-satir" in b), "")
+    switched = (on == "evet" and mode == "hasta" and at.radio(key=MODE_KEY).value == PATIENT_MODE
+                and "class='hap hap-acik'" in next((b for b in html_bodies(at) if "class='ek-kart'" in b), "")
+                and "data-model='blast_tipi_v1' data-durum='acik'" in side and not problems(at))
+    at.button(key=EXTRA_BUTTON).click().run(timeout=TIMEOUT)
+    closed = extra_card_state(at)[0] == "hayir" and at.radio(key=MODE_KEY).value == PATIENT_MODE
+    print(f"  ek analiz kartına tıklama: açar + Hasta moduna geçer {'OK' if switched else 'HATALI'}, ikinci tıklama "
+          f"kapatır {'OK' if closed else 'HATALI'}")
+    if not (switched and closed):
+        errors.append(f"ek analiz kartı tıklaması: açma/geçiş {switched}, kapatma {closed}")
+    at.radio(key=MODE_KEY).set_value("Tek görüntü").run()
 
     at.button(key="ornek_kart_0").click()
     at.run(timeout=TIMEOUT)

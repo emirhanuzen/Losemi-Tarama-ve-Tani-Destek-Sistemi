@@ -3297,3 +3297,28 @@ LA TEST seçimde kullanılmadı. Seçilen tek yapılandırma LA TRAIN'in tamamı
 
 ### 2. Sonuçlar
 - `python -m tests.test_arayuz` (WSL): tüm kontroller geçti.
+
+## Arayüz iyileştirmesi — Kart odaklı model seçimi ve görünür ek analiz
+
+### 1. Ne yapıldı
+- **Üçüncü model görünür:** `blast_tipi_v1`, Hasta modundaki küçük anahtarın içinde gizliydi. Artık "Sınıflandırıcı
+  model" bölümünde v2/v4 kartlarının altında, **Ek analiz** alt başlığıyla tam genişlikte bir kart olarak duruyor:
+  "blast_tipi_v1 (deneysel, hasta düzeyi ALL/AML)", görev cümlesi ve rozetler (Deneysel; hasta düzeyi doğruluk ve
+  doğru hasta sayısı `outputs/hasta_tani/ic_ice_v2_sonuc.csv`'den; tek laboratuvar). Mor kenarlık ve tonla v2/v4'ün
+  alternatifi değil, onların üstüne eklenen bir analiz olduğu belli edilir.
+- Karta tıklanınca deneysel analiz açılır/kapanır; açılınca kullanıcı Hasta moduna geçirilir ve kartta "Açık" rozeti
+  görünür. Tek görüntü modunda kart soluk çizilir ve "Hasta modunda kullanılır" yazar. Hasta modundaki eski anahtar
+  kaldırıldı; orada yalnızca durum satırı var (tek kontrol noktası). Varsayılan kapalı.
+- `st.tabs` programla değiştirilemediği için Tek görüntü / Hasta modu seçimi segment görünümlü bir radyoya
+  (`analiz_modu`) taşındı.
+- **Kart odaklı seçim:** model, görüntü kaynağı ve hasta kaynağı kartlarında radyo dairesi gizlendi; kartın her yerine
+  tıklanınca seçilir, klavyeyle Tab + ok tuşları çalışır. Seçili kart: mavi kenarlık, çok açık mavi zemin, sağ üstte ✓
+  rozeti; seçili olmayan kart gri ince kenarlıklı, üzerine gelince mavi kenarlık ve gölge.
+- **Kenar çubuğu:** sistem durumuna blast_tipi_v1 satırı eklendi (mor nokta açık, gri kapalı, kırmızı dosya yok).
+  Satırlar iki satırlı: ad ve "seçili" etiketi üstte (etiket kesilmez), durum metni altta.
+
+### 2. Sonuçlar
+- Gerçek tarayıcıda (başsız Edge) fare tıklamasıyla açıklama alanına tıklanınca kart seçildi, ok tuşuyla seçim değişti,
+  ek analiz kartı açılıp Hasta moduna geçildi; 1366 ve 1600 px genişlikte taşma yok.
+- `python -m tests.test_arayuz` (WSL): tüm kontroller geçti; yeni kontroller ek analiz kartının varsayılan kapalı ve
+  soluk durumunu, rozetlerini, tıklamayla açılıp Hasta moduna geçmesini ve kenar çubuğu satırını doğrular.

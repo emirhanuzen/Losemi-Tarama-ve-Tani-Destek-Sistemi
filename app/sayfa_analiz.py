@@ -45,6 +45,7 @@ from app.ortak import (
     example_bytes,
     example_images,
     example_thumbnail,
+    fmt_dec,
     image_key,
     label_mask_image,
     legend_html,
@@ -53,6 +54,7 @@ from app.ortak import (
     mask_overlay,
     model_badges,
     page_header,
+    patient_level_score,
     patient_pdf_bytes,
     pdf_bytes,
     preprocessing_panels,
@@ -76,6 +78,14 @@ EXAMPLE_KEY = "ornek_secimi"
 PATIENT_KEY = "hasta_girdisi"
 PATIENT_EXPERIMENTAL_KEY = "hasta_deneysel"
 SOURCES = ["Hazır örnek", "Görüntü yükle"]
+# Analiz modu: sekme yerine radyo (segment görünümü, app/stil.css) — ek analiz kartı tıklanınca Hasta moduna
+# geçebilmek için mod bir oturum değişkeni olmalı (st.tabs programla değiştirilemez)
+MODE_KEY = "analiz_modu"
+MODES = ["Tek görüntü", "Hasta modu (çoklu görüntü)"]
+EXTRA_BUTTON_KEY = "ek_analiz_dugme"
+EXTRA_TITLE = "blast_tipi_v1 (deneysel, hasta düzeyi ALL/AML)"
+EXTRA_SENTENCE = ("Hücre sınıflamaz; hastanın tüm blastlarından hastanın ALL mi AML mi olduğunu tahmin eder. Yalnızca "
+                  "Hasta modunda, v2/v4'ün üstüne ek analiz olarak çalışır.")
 WELCOME_UPLOAD_KEY = "karsilama_yukle"
 # Model kartlarının görev cümlesi (yalnızca görünüm; model tanımı config.ANALYSIS_MODELS, rozet sayıları
 # app.ortak.model_badges ile outputs/ CSV'lerinden)
@@ -114,6 +124,73 @@ def choose_model() -> str:
                     help="Rozetler: eğitimde kullanılan veri kaynağı sayısı; Kaggle kilitli testte görüntü makro F1 "
                          "(v4 için Kaggle testinin eğitim dışında kaldığı LOSO katı); LeukemiaAttri TEST'te (Pakistan) "
                          "sağlıklı hücre özgüllüğü. Model değiştirildiğinde sonuçlar yeniden analizle güncellenir.")
+
+
+def experimental_on() -> bool:
+    """Deneysel ek analiz (blast_tipi_v1) açık mı; tek kontrol noktası ek analiz kartıdır (varsayılan kapalı)."""
+    return bool(st.session_state.get(PATIENT_EXPERIMENTAL_KEY, False))
+
+
+def toggle_experimental() -> None:
+    """
+    Ek analiz kartının geri çağrısı: blast_tipi_v1'i açar / kapatır; açılınca kullanıcıyı Hasta moduna geçirir
+    (model yalnızca hasta düzeyinde çalışır). Widget durumu çizimden önce güncellenir.
+    """
+    on = not experimental_on()
+    st.session_state[PATIENT_EXPERIMENTAL_KEY] = on
+    if on:
+        st.session_state[MODE_KEY] = MODES[1]
+
+
+def extra_card_html(on: bool, patient_mode: bool) -> str:
+    """
+    Ek analiz kartının içeriği: başlık, görev cümlesi, rozetler (Deneysel, hasta düzeyi doğruluk ve hasta sayısı
+    outputs/hasta_tani/ic_ice_v2_sonuc.csv'den, tek laboratuvar), açıkken "Açık" rozeti; Tek görüntü modunda not.
+
+    Parametreler:
+        on: Ek analiz açık mı.
+        patient_mode: Hasta modu seçili mi (değilse kart soluk çizilir).
+
+    Döndürür:
+        HTML metni (kart durumu data-acik / data-mod özniteliklerinde; test için).
+    """
+    badges = ["<span class='hap hap-turuncu'>Deneysel</span>"]
+    try:
+        value, ok, n = patient_level_score()
+        badges += [f"<span class='hap hap-mor'>Hasta düzeyi {fmt_dec(value)}</span>",
+                   f"<span class='hap hap-mor'>{ok}/{n} hasta</span>"]
+    except Exception:  # noqa: BLE001 — sayı okunamazsa rozet atlanır
+        pass
+    badges.append("<span class='hap hap-gri'>Tek laboratuvar (LA)</span>")
+    state = ("<span class='hap hap-acik'>Açık</span>" if on else "<span class='hap hap-kapali'>Kapalı</span>")
+    note = "" if patient_mode else "<div class='ek-not'>Hasta modunda kullanılır</div>"
+    action = "Kapatmak için karta tıklayın" if on else "Açmak için karta tıklayın; Hasta moduna geçilir"
+    return (f"<div class='ek-kart' data-acik='{'evet' if on else 'hayir'}' data-mod='{'hasta' if patient_mode else 'tek'}'>"
+            f"<div class='ek-ust'><span class='ek-baslik'>{EXTRA_TITLE}</span>{state}</div>"
+            f"<div class='ek-cumle'>{EXTRA_SENTENCE}</div><div class='ek-rozetler'>{''.join(badges)}</div>"
+            f"{note}<div class='ek-eylem'>{action}</div></div>")
+
+
+def extra_analysis_card() -> None:
+    """
+    "Ek analiz" alt başlığı ve blast_tipi_v1 kartı. v2/v4 gibi bir alternatif değil, hasta modunda onların üstüne
+    eklenen bir analizdir; kartın tamamı görünmez bir butonla kaplanır (tıklama ve klavye: Tab + Enter/boşluk).
+    """
+    patient_mode = st.session_state.get(MODE_KEY, MODES[0]) == MODES[1]
+    st.html("<div class='etiket-kucuk ek-etiket'>Ek analiz</div>")
+    with st.container(key="ek_analiz"):
+        st.html(extra_card_html(experimental_on(), patient_mode))
+        st.button(f"{EXTRA_TITLE}: aç / kapat", key=EXTRA_BUTTON_KEY, on_click=toggle_experimental, width="stretch")
+
+
+def choose_mode() -> str:
+    """
+    Analiz modunu (Tek görüntü / Hasta modu) segment görünümlü radyoyla seçtirir.
+
+    Döndürür:
+        Seçilen mod (MODES elemanı).
+    """
+    return st.radio("Analiz modu", MODES, key=MODE_KEY, horizontal=True, label_visibility="collapsed")
 
 
 def pick_example(idx: int, model_key: str) -> None:
@@ -588,9 +665,10 @@ def choose_patient_input(model_key: str) -> None:
             label = st.text_input("Hasta etiketi (raporda görünür)", value="Hasta 1", key="hasta_etiketi",
                                   max_chars=40,
                                   help="Kimlik bilgisi girmeyin; yalnızca raporları ayırt etmek için kısa bir etiket.")
-            st.toggle(EXPERIMENTAL_TITLE, value=False, key=PATIENT_EXPERIMENTAL_KEY,
-                      help="Varsayılan olarak kapalı. Açılınca blast_tipi_v1 ile hasta düzeyi ALL/AML tahmini "
-                           "gösterilir ve PDF'e uyarısıyla eklenir.")
+            # Deneysel ek analiz burada değil, model bölümündeki "Ek analiz" kartından açılır (tek kontrol noktası)
+            state = "Açık" if experimental_on() else "Kapalı"
+            st.html(f"<div class='ek-durum' data-acik='{'evet' if experimental_on() else 'hayir'}'>Ek analiz "
+                    f"(blast_tipi_v1): <b>{state}</b> · üstteki Ek analiz kartından değiştirilir</div>")
             if st.button("Hasta analizi", type="primary", disabled=not images, icon=":material/play_arrow:",
                          key="hasta_analiz_et", width="stretch"):
                 st.session_state[PATIENT_KEY] = {"goruntuler": images, "model": model_key,
@@ -681,7 +759,7 @@ def patient_tab(model_key: str) -> None:
             "tek havuzda birleştirilir; risk skoru tek görüntüdeki tanımın aynısıdır (anormal hücre / toplam hücre)."
             "</div>")
     choose_patient_input(model_key)
-    experimental = bool(st.session_state.get(PATIENT_EXPERIMENTAL_KEY, False))
+    experimental = experimental_on()
     current = st.session_state.get(PATIENT_KEY)
     if current is None:
         st.info("Görüntüleri seçin veya yükleyin, ardından **Hasta analizi**'ne basın.", icon=":material/info:")
@@ -735,14 +813,14 @@ def patient_tab(model_key: str) -> None:
 
 
 def page() -> None:
-    """Analiz sayfasını çizer: başlık ve uyarı şeridi, model kartları, Tek görüntü ve Hasta modu sekmeleri."""
+    """Analiz sayfasını çizer: başlık ve uyarı şeridi, model kartları, ek analiz kartı, Tek görüntü / Hasta modu."""
     page_header()
     section_title("Sınıflandırıcı model")
     model_key = choose_model()
     if ensure_model(model_key) is None:   # hata veya zaman aşımında açık mesaj ve "Yeniden dene" gösterildi
         return
-    single, patient = st.tabs(["Tek görüntü", "Hasta modu (çoklu görüntü)"])
-    with single:
+    extra_analysis_card()
+    if choose_mode() == MODES[0]:
         single_image_tab(model_key)
-    with patient:
+    else:
         patient_tab(model_key)

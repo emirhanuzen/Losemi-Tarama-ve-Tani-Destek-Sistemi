@@ -31,7 +31,9 @@ from src.config import (
     CLASS_NAMES,
     DEFAULT_ANALYSIS_MODEL,
     IMAGE_SIZE,
+    MODELS_DIR,
     OUTPUTS_DIR,
+    PATIENT_MODEL_FILE,
     RISK_NO_CELL_LEVEL,
     RISK_RESULT_SUFFIX,
     STAGE_OUTPUT_DIRS,
@@ -244,6 +246,34 @@ def sidebar_brand() -> None:
             f"<div class='marka-alt'>{ui_settings()['alt_baslik']}</div></div></div>")
 
 
+# Ek analiz satırının nokta renkleri: açık mor (ek analiz kartının rengi), kapalı gri, dosya yok kırmızı
+EXTRA_STATUS_COLORS = {"acik": "#8b5cf6", "kapali": "#c4ccd2", "hata": "#d1495b"}
+
+
+def status_row(key: str, name: str, status: str, color: str, value: str, path: str, selected: bool) -> str:
+    """
+    Sistem durumunun tek satırı: renkli nokta; ad ve isteğe bağlı "seçili" etiketi üst satırda (ad sarabilir, etiket
+    kesilmez), durum metni altta.
+
+    Parametreler:
+        key: data-model değeri (test için).
+        name: Gösterilen ad.
+        status: data-durum değeri.
+        color: Nokta rengi.
+        value: Durum metni (ör. "hazır · 1,2 sn").
+        path: Fare ile üzerine gelince gösterilen model dosyası.
+        selected: Seçili model mi.
+
+    Döndürür:
+        HTML metni.
+    """
+    mark = "<span class='durum-secili'>seçili</span>" if selected else ""
+    return (f"<div class='durum-satir' data-model='{key}' data-durum='{status}' title='{path}'>"
+            f"<span class='durum-nokta' style='background:{color}'></span><div class='durum-metin'>"
+            f"<div class='durum-ust'><span class='durum-ad'>{name}</span>{mark}</div>"
+            f"<div class='durum-deger'>{value}</div></div></div>")
+
+
 def sidebar_status_html(selected: str | None = None) -> str:
     """
     Kenar çubuğunun altındaki sistem durumu: her analiz modeli için renkli nokta (yeşil hazır, gri yükleniyor /
@@ -260,11 +290,15 @@ def sidebar_status_html(selected: str | None = None) -> str:
         state = model_state(key)
         status = state["durum"] if state else "yuklenmedi"
         extra = f" · {fmt_dec(state['sure'], 1)} sn" if state and status == "hazir" and state["sure"] is not None else ""
-        mark = " <span class='durum-secili'>seçili</span>" if key == selected else ""
-        rows.append(f"<div class='durum-satir' data-model='{key}' data-durum='{status}' title='models/{spec['dosya']}"
-                    f".joblib'><span class='durum-nokta' style='background:{STATUS_COLORS[status]}'></span>"
-                    f"<span class='durum-ad'>{spec['ad']}{mark}</span>"
-                    f"<span class='durum-deger'>{STATUS_TEXT[status]}{extra}</span></div>")
+        rows.append(status_row(key, spec["ad"], status, STATUS_COLORS[status], f"{STATUS_TEXT[status]}{extra}",
+                               f"models/{spec['dosya']}.joblib", key == selected))
+    # Deneysel ek analiz (blast_tipi_v1): yalnızca Hasta modunda, açıkken kullanılır; dosyası yoksa kırmızı
+    exists = (MODELS_DIR / f"{PATIENT_MODEL_FILE}.joblib").exists()
+    on = bool(st.session_state.get("hasta_deneysel", False))
+    status = "acik" if exists and on else ("kapali" if exists else "hata")
+    rows.append(status_row(PATIENT_MODEL_FILE, PATIENT_MODEL_FILE, status, EXTRA_STATUS_COLORS[status],
+                           {"acik": "deneysel · açık", "kapali": "deneysel · kapalı", "hata": "dosya yok"}[status],
+                           f"models/{PATIENT_MODEL_FILE}.joblib", False))
     sk = sys.modules.get("sklearn")
     versions = [v for v in (f"scikit-learn {sk.__version__}" if sk is not None else "", ui_settings()["surum"]) if v]
     version_html = f"<div class='durum-surum'>{' · '.join(versions)}</div>" if versions else ""
