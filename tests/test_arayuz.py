@@ -7,8 +7,21 @@ Kontroller:
    - risk seviyesi v2'de outputs/risk/ornek_raporlar_kalibre.csv ile, diğer modellerde aynı görüntünün doğrudan
      src.pipeline.run_pipeline(model_key=...) sonucuyla aynı;
    - sayfada kullanılan model yazıyor; PDF indirme butonu geçerli bir PDF veriyor ve PDF'te model dosyası adı var.
-3. İlk örnekte "Üç yöntemi karşılaştır" anahtarı ve hücre seçimi çalışıyor.
-4. Bozuk dosya anlaşılır hata mesajı veriyor; hücresiz görüntü uygulamayı çökertmeden uyarı veriyor.
+3. İlk örnekte "Üç yöntemi karşılaştır" anahtarı ve hücre seçimi çalışıyor; adım şeridi tamamlanmış görünüyor.
+4. Hasta modu (her iki modelle; hazır örneklerden çoklu seçim):
+   - hasta özeti (risk seviyesi, toplam hücre) tüm görüntülerin hücreleri birleştirilerek arayüz dışında
+     hesaplananla (src.pipeline.run_pipeline + app.hasta.patient_risk) aynı; görüntü başına tablo her görüntü için
+     bir satır;
+   - deneysel bölüm varsayılan olarak kapalı (sonuç ve uyarı yok, PDF'te blast_tipi_v1 yok);
+   - açılınca deneysel tanı arayüz dışında hesaplananla (app.hasta.blast_rows + patient_blast_type) aynı, uyarı metni
+     görünüyor, hasta PDF'i geçerli ve blast_tipi_v1'i belirtiyor;
+   - okunamayan bir görüntü hasta analizini durdurmuyor (hata mesajı + kalan görüntülerle özet).
+5. Bozuk dosya anlaşılır hata mesajı veriyor; hücresiz görüntü uygulamayı çökertmeden uyarı veriyor.
+6. Görünüm: hero metrik kartları outputs/ CSV'lerindeki değerleri gösteriyor; kenar çubuğunda varsayılan model hazır;
+   model kartlarında üç rozet; boş durumda işlem hattı şeridi; hazır örnekler yalnızca kaynağı "bilinmiyor" olan
+   Kaggle görüntüleri; örnek önizlemesine tıklamak analizi başlatıyor.
+7. Model yükleme hataları: dosya yok / DLL engeli mesajları; dosyası olmayan model ve takılan yükleme sonsuz bekleme
+   yerine açık hata ve "Yeniden dene" ile duruyor.
 
 Çalıştırma (proje kökünden):
     python -m tests.test_arayuz
@@ -32,6 +45,10 @@ PAGES = ["sayfa_analiz", "sayfa_performans", "sayfa_yontem", "sayfa_hakkinda"]
 TIMEOUT = 300   # sn; ilk analizde model yükleme ve büyük görüntüler (2592x1944) dahil
 INPUT_KEY = "analiz_girdisi"
 MODEL_KEY = "model_secimi"
+PATIENT_KEY = "hasta_girdisi"
+SINGLE_PDF_LABEL = "PDF raporu indir"
+PATIENT_PDF_LABEL = "Hasta raporu (PDF)"
+PATIENT_EXAMPLES = 3   # v2 ile hasta modunda seçilen ilk örnek sayısı (v4 ile 7 örneğin hepsi)
 
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -87,33 +104,54 @@ def problems(at: AppTest) -> list[str]:
 
 def risk_level_shown(at: AppTest) -> str | None:
     """
-    Sayfadaki risk seviyesi rozetinin metnini bulur.
+    Sayfadaki risk seviyesi kartının değerini bulur (kartın data-risk özniteliği).
 
     Parametreler:
         at: Çalıştırılmış AppTest.
 
     Döndürür:
-        Rozet metni (ör. "Yüksek") veya bulunamazsa None.
+        Risk seviyesi (ör. "Yüksek") veya kart yoksa None.
     """
     for md in at.markdown:
-        if md.value.startswith("Risk seviyesi"):
-            return md.value.rsplit(">", 2)[-2].split("<")[0].strip()
+        if "data-risk='" in md.value:
+            return md.value.split("data-risk='", 1)[1].split("'", 1)[0]
     return None
 
 
-def pdf_from_button(at: AppTest) -> bytes | None:
+def strip_done(at: AppTest) -> bool:
+    """Adım şeridi sayfada ve tüm adımlar tamamlanmış (data-adim = adım sayısı, yani 6) mı."""
+    from app.ortak import PIPELINE_STEPS
+    return any(f"data-adim='{len(PIPELINE_STEPS)}'" in md.value for md in at.markdown)
+
+
+def html_bodies(at: AppTest) -> list[str]:
+    """
+    Sayfadaki st.html öğelerinin içerikleri.
+
+    Parametreler:
+        at: Çalıştırılmış AppTest.
+
+    Döndürür:
+        HTML metinleri listesi.
+    """
+    return [getattr(h.proto, "body", "") for h in at.get("html")]
+
+
+def pdf_from_button(at: AppTest, label: str = SINGLE_PDF_LABEL) -> bytes | None:
     """
     PDF indirme butonunun sunduğu dosyanın baytlarını AppTest'in bellek içi medya deposundan okur.
 
     Parametreler:
         at: Çalıştırılmış AppTest.
+        label: Butonun etiketi (tek görüntü veya hasta raporu).
 
     Döndürür:
         PDF baytları veya buton yoksa None.
     """
-    if not at.download_button:
+    buttons = [b for b in at.download_button if b.proto.label == label]
+    if not buttons:
         return None
-    url = at.download_button[0].proto.url
+    url = buttons[0].proto.url
     return RecordingMediaStorage.instances[-1].get_file(url.rsplit("/", 1)[-1]).content
 
 
@@ -204,8 +242,8 @@ def check_examples(model_key: str, interactions: bool) -> list[str]:
     at.radio(key=MODEL_KEY).set_value(model_key)
     for i, row in examples.iterrows():
         start = time.time()
-        at.selectbox[0].set_value(i)
-        at.button[0].click()
+        at.selectbox(key="ornek_secimi").set_value(i)
+        at.button(key="analiz_et").click()
         at.run(timeout=TIMEOUT)
         name = Path(row["dosya_yolu"]).name
         found = problems(at)
@@ -215,9 +253,11 @@ def check_examples(model_key: str, interactions: bool) -> list[str]:
         ok_pdf_model = pdf is not None and spec["dosya"].encode() in pdf
         ok_level = level == expected.get(name)
         ok_shown = any(m.value.startswith(f"Kullanılan model: **{spec['ad']}**") for m in at.markdown)
+        ok_strip = strip_done(at)
         print(f"  [{i + 1}/{len(examples)}] {row['metin']}: risk {level} (beklenen {expected.get(name)}), "
               f"PDF {'OK' if ok_pdf else 'YOK'} ({0 if pdf is None else len(pdf) // 1024} KB, model "
               f"{'yazıyor' if ok_pdf_model else 'YAZMIYOR'}), sayfada model {'OK' if ok_shown else 'YOK'}, "
+              f"adım şeridi {'tamam' if ok_strip else 'EKSİK'}, "
               f"{time.time() - start:.1f} sn" + (f", sorun: {found}" if found else ""))
         errors += [f"{model_key} {name}: {p}" for p in found]
         if not ok_level:
@@ -228,6 +268,8 @@ def check_examples(model_key: str, interactions: bool) -> list[str]:
             errors.append(f"{model_key} {name}: PDF'te model dosyası adı ({spec['dosya']}) yok")
         if not ok_shown:
             errors.append(f"{model_key} {name}: sayfada kullanılan model yazmıyor")
+        if not ok_strip:
+            errors.append(f"{model_key} {name}: adım şeridi tamamlanmış görünmüyor")
         if i == 0 and interactions:
             errors += check_interactions(at)
     return errors
@@ -244,7 +286,7 @@ def check_interactions(at: AppTest) -> list[str]:
         Hata metinleri listesi.
     """
     errors = []
-    at.toggle[0].set_value(True)
+    at.toggle(key="yontem_karsilastir").set_value(True)
     at.run(timeout=TIMEOUT)
     methods = [m.value for m in at.markdown if " çekirdek" in m.value and m.value.startswith("**")
                and "—" in m.value]
@@ -252,7 +294,7 @@ def check_interactions(at: AppTest) -> list[str]:
     print(f"    üç yöntem karşılaştırması: {methods}" + (f", sorun: {found}" if found else ""))
     if len(methods) != 3 or found:
         errors.append(f"yöntem karşılaştırması: {len(methods)} yöntem, {found}")
-    cell_box = at.selectbox[1]
+    cell_box = at.selectbox(key="hucre_secimi")
     cell_box.set_value(cell_box.options and int(cell_box.options[-1].split()[1])).run(timeout=TIMEOUT)
     found = problems(at)
     tables = [d.value for d in at.dataframe]
@@ -260,7 +302,7 @@ def check_interactions(at: AppTest) -> list[str]:
     print(f"    hücre seçimi: öznitelik tablosu {n_feat} satır" + (f", sorun: {found}" if found else ""))
     if n_feat < 10 or found:
         errors.append(f"hücre seçimi: öznitelik tablosu {n_feat} satır, {found}")
-    at.toggle[0].set_value(False)
+    at.toggle(key="yontem_karsilastir").set_value(False)
     return errors
 
 
@@ -275,6 +317,136 @@ def encode_png(image: np.ndarray) -> bytes:
         PNG baytları.
     """
     return cv2.imencode(".png", cv2.cvtColor(image, cv2.COLOR_RGB2BGR))[1].tobytes()
+
+
+def patient_expected(paths: list[str], model_key: str) -> tuple[dict, dict]:
+    """
+    Hasta modunun beklenen sonuçları, arayüz dışında aynı fonksiyonlarla: her görüntü src.pipeline.run_pipeline,
+    hasta riski app.hasta.patient_risk, deneysel tanı app.hasta.blast_rows + patient_blast_type.
+
+    Parametreler:
+        paths: Görüntülerin göreli yolları (seçim sırasıyla).
+        model_key: Sınıflandırıcı.
+
+    Döndürür:
+        (hasta risk sözlüğü, deneysel blast tipi sözlüğü).
+    """
+    from app.hasta import blast_rows, load_blast_model, patient_blast_type, patient_risk
+    from src.pipeline import run_pipeline
+    from src.utils import resolve_path
+
+    results = [run_pipeline(resolve_path(p), model_key=model_key) for p in paths]
+    model, meta = load_blast_model()
+    return patient_risk(results), patient_blast_type([blast_rows(r) for r in results], model, meta)
+
+
+def patient_shown(at: AppTest) -> dict:
+    """
+    Hasta modu sonucunun sayfada görünen değerleri.
+
+    Parametreler:
+        at: Çalıştırılmış AppTest.
+
+    Döndürür:
+        {risk, toplam_hucre (görüntü tablosunun Hücre toplamı), satir (tablo satır sayısı), deneysel_sonuc (markdown
+        metni veya None), uyari (deneysel uyarı görünüyor mu), pdf}.
+    """
+    from app.hasta import EXPERIMENTAL_WARNING
+
+    tables = [d.value for d in at.dataframe if "Görüntü" in d.value.columns and "Hücre" in d.value.columns]
+    table = tables[0] if tables else pd.DataFrame(columns=["Hücre"])
+    result = next((m.value for m in at.markdown if m.value.startswith("Sonuç: **")), None)
+    return {"risk": risk_level_shown(at), "toplam_hucre": int(table["Hücre"].sum()), "satir": len(table),
+            "deneysel_sonuc": result, "uyari": any(EXPERIMENTAL_WARNING in w.value for w in at.warning),
+            "pdf": pdf_from_button(at, PATIENT_PDF_LABEL)}
+
+
+def check_patient(model_key: str, n_examples: int | None) -> list[str]:
+    """
+    Hasta modunu hazır örneklerden çoklu seçimle dener: özet, görüntü tablosu, deneysel bölüm (kapalı / açık) ve PDF.
+
+    Parametreler:
+        model_key: Sınıflandırıcı.
+        n_examples: Seçilecek ilk örnek sayısı (None = hepsi).
+
+    Döndürür:
+        Hata metinleri listesi.
+    """
+    from app.hasta import blast_summary_text
+    from app.ortak import example_images
+
+    examples = example_images()
+    chosen = list(examples.index[:n_examples] if n_examples else examples.index)
+    paths = list(examples.loc[chosen, "dosya_yolu"])
+    risk, blast = patient_expected(paths, model_key)
+    errors = []
+    start = time.time()
+    at = AppTest.from_file(APP, default_timeout=TIMEOUT).run()
+    at.radio(key=MODEL_KEY).set_value(model_key)
+    at.radio(key="hasta_kaynak").set_value("Hazır örneklerden seç").run()
+    at.multiselect(key="hasta_ornekler").set_value(chosen).run()
+    at.button(key="hasta_analiz_et").click()
+    at.run(timeout=TIMEOUT)
+    found = problems(at)
+    off = patient_shown(at)
+    ok_off = (off["deneysel_sonuc"] is None and not off["uyari"] and not at.toggle(key="hasta_deneysel").value
+              and off["pdf"] is not None and b"blast_tipi_v1" not in off["pdf"])
+    ok_sum = (off["risk"] == risk["risk_seviyesi"] and off["toplam_hucre"] == risk["toplam_hucre"]
+              and off["satir"] == len(paths))
+    print(f"  {model_key}, {len(paths)} görüntü: risk {off['risk']} (beklenen {risk['risk_seviyesi']}), hücre "
+          f"{off['toplam_hucre']} (beklenen {risk['toplam_hucre']}), tablo {off['satir']} satır, deneysel bölüm "
+          f"{'kapalı' if ok_off else 'HATALI'}, adım şeridi {'tamam' if strip_done(at) else 'EKSİK'}, "
+          f"{time.time() - start:.1f} sn" + (f", sorun: {found}" if found else ""))
+    errors += [f"hasta {model_key}: {p}" for p in found]
+    if not ok_sum:
+        errors.append(f"hasta {model_key}: özet {off['risk']}/{off['toplam_hucre']}/{off['satir']}, beklenen "
+                      f"{risk['risk_seviyesi']}/{risk['toplam_hucre']}/{len(paths)}")
+    if not ok_off:
+        errors.append(f"hasta {model_key}: deneysel bölüm varsayılan olarak kapalı değil veya PDF hatalı")
+    if not strip_done(at):
+        errors.append(f"hasta {model_key}: adım şeridi tamamlanmış görünmüyor")
+
+    at.toggle(key="hasta_deneysel").set_value(True).run(timeout=TIMEOUT)
+    found = problems(at)
+    on = patient_shown(at)
+    expected = f"Sonuç: **{blast_summary_text(blast)}**"
+    pdf = on["pdf"]
+    ok_pdf = pdf is not None and pdf.startswith(b"%PDF") and b"blast_tipi_v1" in pdf
+    print(f"    deneysel açık: {on['deneysel_sonuc']} (beklenen {expected}), uyarı "
+          f"{'var' if on['uyari'] else 'YOK'}, hasta PDF {'OK' if ok_pdf else 'HATALI'} "
+          f"({0 if pdf is None else len(pdf) // 1024} KB)" + (f", sorun: {found}" if found else ""))
+    errors += [f"hasta {model_key} deneysel: {p}" for p in found]
+    if on["deneysel_sonuc"] != expected:
+        errors.append(f"hasta {model_key}: deneysel sonuç {on['deneysel_sonuc']}, beklenen {expected}")
+    if not on["uyari"]:
+        errors.append(f"hasta {model_key}: deneysel uyarı metni görünmüyor")
+    if not ok_pdf:
+        errors.append(f"hasta {model_key}: hasta PDF'i geçersiz veya blast_tipi_v1'i belirtmiyor")
+    return errors
+
+
+def check_patient_bad_image() -> list[str]:
+    """
+    Hasta modunda okunamayan bir görüntünün analizi durdurmadığını doğrular (hata mesajı + kalan görüntüyle özet).
+
+    Döndürür:
+        Hata metinleri listesi.
+    """
+    from app.ortak import example_bytes, example_images
+
+    row = example_images().iloc[0]
+    good = {"veri": example_bytes(row["dosya_yolu"]), "ad": Path(row["dosya_yolu"]).name}
+    at = AppTest.from_file(APP, default_timeout=TIMEOUT).run()
+    at.session_state[PATIENT_KEY] = {"goruntuler": [{"veri": b"bozuk", "ad": "bozuk.png"}, good], "model": "v2",
+                                     "etiket": "Deneme"}
+    at.run(timeout=TIMEOUT)
+    msgs = [e.value for e in at.error]
+    shown = patient_shown(at)
+    ok = (not at.exception and any(m.startswith("bozuk.png") and "okunamadı" in m for m in msgs)
+          and shown["satir"] == 1 and shown["pdf"] is not None)
+    print(f"  hasta modunda bozuk görüntü: {'OK' if ok else 'BAŞARISIZ'} ({msgs[:1]}, tablo {shown['satir']} satır)")
+    return [] if ok else [f"hasta bozuk görüntü: mesajlar {msgs}, tablo {shown['satir']}, istisna "
+                          f"{[e.value for e in at.exception]}"]
 
 
 def check_bad_inputs() -> list[str]:
@@ -307,6 +479,133 @@ def check_bad_inputs() -> list[str]:
     return errors
 
 
+def check_layout() -> list[str]:
+    """
+    Görünüm öğelerini doğrular: hero metrik kartları (4 kart, değerler outputs/ CSV'leriyle aynı), kenar çubuğu
+    sistem durumu (varsayılan model hazır, yeşil nokta), model kartı rozetleri, boş durumdaki işlem hattı şeridi ve
+    hazır örneklerin yalnızca kaynağı "bilinmiyor" olan Kaggle görüntüleri olması; ardından karşılama panelindeki ilk
+    örnek önizlemesine tıklanınca analizin doğrudan başladığını (risk kartı, tamamlanmış şerit) kontrol eder.
+
+    Döndürür:
+        Hata metinleri listesi.
+    """
+    from app.ortak import example_images, fmt_dec, hero_metrics, kaggle_test_f1, patient_level_score
+    from src.config import ANALYSIS_MODELS
+
+    errors = []
+    at = AppTest.from_file(APP, default_timeout=TIMEOUT).run()
+    bodies = html_bodies(at)
+    hero = next((b for b in bodies if "hero-metrikler" in b), "")
+    n_cards = hero.count("class='hero-kart'")
+    f1_ok = f">{fmt_dec(kaggle_test_f1()[0])}<" in hero
+    patient_ok = f">{fmt_dec(patient_level_score()[0])}<" in hero
+    print(f"  hero: {n_cards} metrik kartı (beklenen {len(hero_metrics())}), Kaggle F1 {'OK' if f1_ok else 'YOK'}, "
+          f"hasta düzeyi {'OK' if patient_ok else 'YOK'}")
+    if n_cards != 4 or not (f1_ok and patient_ok):
+        errors.append(f"hero: {n_cards} kart, F1 {f1_ok}, hasta {patient_ok}")
+
+    status = next((b for b in bodies if "durum-satir" in b), "")
+    ready = "data-model='v2' data-durum='hazir'" in status
+    print(f"  kenar çubuğu durumu: v2 {'hazır' if ready else 'HAZIR DEĞİL'}")
+    if not ready:
+        errors.append("kenar çubuğu: v2 hazır görünmüyor")
+
+    captions = at.radio(key=MODEL_KEY).proto.captions
+    badges_ok = len(captions) == len(ANALYSIS_MODELS) and all(
+        c.count("-badge[") == 3 and "Kaggle F1" in c and "Dış özgüllük" in c for c in captions)
+    print(f"  model kartı rozetleri: {'OK' if badges_ok else 'EKSİK'}")
+    if not badges_ok:
+        errors.append(f"model rozetleri: {captions}")
+
+    idle = any("data-adim='-1'" in m.value for m in at.markdown)
+    print(f"  boş durum şeridi: {'OK' if idle else 'YOK'}")
+    if not idle:
+        errors.append("boş durumda işlem hattı şeridi yok")
+
+    source = pd.read_csv(ROOT / "outputs" / "risk" / "ornek_secimi_kalibre.csv")
+    kinds = source.set_index("dosya_yolu")["kaynak"]
+    examples = example_images()
+    safe = all(kinds.get(p) == "bilinmiyor" and p.startswith("data/raw/") for p in examples["dosya_yolu"])
+    thumbs = [b for b in at.button if b.key and b.key.startswith("ornek_kart_")]
+    print(f"  hazır örnekler: {len(examples)} görüntü, hepsi Kaggle 'bilinmiyor' kaynaklı: {'OK' if safe else 'HAYIR'}, "
+          f"tıklanabilir önizleme {len(thumbs)}")
+    if not safe or len(thumbs) != len(examples):
+        errors.append(f"hazır örnekler: güvenli {safe}, önizleme {len(thumbs)}/{len(examples)}")
+
+    at.button(key="ornek_kart_0").click()
+    at.run(timeout=TIMEOUT)
+    level, found = risk_level_shown(at), problems(at)
+    started = level is not None and strip_done(at) and not found
+    print(f"  önizlemeye tıklayınca analiz: {'OK' if started else 'BAŞARISIZ'} (risk {level})"
+          + (f", sorun: {found}" if found else ""))
+    if not started:
+        errors.append(f"önizleme tıklaması analizi başlatmadı (risk {level}, {found})")
+    return errors
+
+
+def check_model_load_errors() -> list[str]:
+    """
+    Model yükleme hatalarının sonsuz bekleme yerine açık bir mesajla gösterildiğini doğrular:
+    - describe_load_error: dosya yok ve Smart App Control (DLL engeli) mesajları;
+    - dosyası olmayan bir model seçilince "bulunamadı" hatası ve "Yeniden dene" butonu;
+    - takılan bir yüklemede (MODEL_LOAD_TIMEOUT 1 sn'ye indirilir, yükleme 4 sn sürer) zaman aşımı mesajı, sayfa
+      sınır kadar bekleyip durur.
+    Deneme modelleri yalnızca bu kontrol süresince config.ANALYSIS_MODELS'e eklenir.
+
+    Döndürür:
+        Hata metinleri listesi.
+    """
+    import app.ortak as ortak
+    import src.pipeline as pipeline
+    from src.config import ANALYSIS_MODELS
+
+    errors = []
+    missing = ortak.describe_load_error(FileNotFoundError(2, "No such file"), "v2")
+    blocked = ortak.describe_load_error(ImportError("DLL load failed while importing _openmp_helpers: An Application "
+                                                    "Control policy has blocked this file."), "v2")
+    ok = "bulunamadı" in missing["baslik"] and "scikit-learn yüklenemedi" in blocked["baslik"] and "WSL" in blocked["metin"]
+    print(f"  hata açıklamaları (dosya yok, DLL engeli): {'OK' if ok else 'BAŞARISIZ'}")
+    if not ok:
+        errors.append(f"hata açıklamaları: {missing}, {blocked}")
+
+    original_info, original_timeout = pipeline.model_info, ortak.MODEL_LOAD_TIMEOUT
+    ANALYSIS_MODELS["deneme_yok"] = {"dosya": "olmayan_model_dosyasi", "ad": "Deneme (dosya yok)", "aciklama": "test"}
+    ANALYSIS_MODELS["deneme_yavas"] = {**ANALYSIS_MODELS["v2"], "ad": "Deneme (yavaş)"}
+
+    def slow_info(model_key: str = "v2") -> dict:
+        """Takılan yüklemeyi taklit eder: deneme_yavas için 4 sn bekler."""
+        if model_key == "deneme_yavas":
+            time.sleep(4)
+        return original_info(model_key)
+
+    try:
+        at = AppTest.from_file(APP, default_timeout=TIMEOUT).run()
+        start = time.time()
+        at.radio(key=MODEL_KEY).set_value("deneme_yok").run(timeout=TIMEOUT)
+        msgs = [e.value for e in at.error]
+        retry = any(b.key == "model_yeniden_dene_deneme_yok" for b in at.button)
+        ok = not at.exception and any("bulunamadı" in m and "olmayan_model_dosyasi" in m for m in msgs) and retry
+        print(f"  dosyası olmayan model: {'OK' if ok else 'BAŞARISIZ'} ({time.time() - start:.1f} sn, "
+              f"yeniden dene butonu {'var' if retry else 'YOK'})")
+        if not ok:
+            errors.append(f"dosyası olmayan model: {msgs}, {[e.value for e in at.exception]}")
+
+        pipeline.model_info, ortak.MODEL_LOAD_TIMEOUT = slow_info, 1
+        start = time.time()
+        at.radio(key=MODEL_KEY).set_value("deneme_yavas").run(timeout=TIMEOUT)
+        took = time.time() - start
+        msgs = [e.value for e in at.error]
+        ok = not at.exception and any("sn içinde yüklenemedi" in m and "WSL" in m for m in msgs) and took < 4
+        print(f"  takılan yükleme: {'OK' if ok else 'BAŞARISIZ'} (sayfa {took:.1f} sn bekledi, sınır 1 sn)")
+        if not ok:
+            errors.append(f"takılan yükleme: {took:.1f} sn, {msgs}")
+    finally:
+        pipeline.model_info, ortak.MODEL_LOAD_TIMEOUT = original_info, original_timeout
+        ANALYSIS_MODELS.pop("deneme_yok", None)
+        ANALYSIS_MODELS.pop("deneme_yavas", None)
+    return errors
+
+
 def main() -> int:
     """
     Tüm kontrolleri çalıştırır ve özeti yazdırır.
@@ -325,8 +624,16 @@ def main() -> int:
     for k, model_key in enumerate(ANALYSIS_MODELS):
         print(f" Model {ANALYSIS_MODELS[model_key]['ad']}")
         errors += check_examples(model_key, interactions=k == 0)
-    print("3) Hatalı girdiler")
+    print("3) Hasta modu")
+    errors += check_patient("v2", PATIENT_EXAMPLES)
+    errors += check_patient("v4", None)
+    errors += check_patient_bad_image()
+    print("4) Hatalı girdiler")
     errors += check_bad_inputs()
+    print("5) Görünüm öğeleri")
+    errors += check_layout()
+    print("6) Model yükleme hataları")
+    errors += check_model_load_errors()
     print(f"\nSüre: {time.time() - start:.0f} sn")
     if errors:
         print(f"BAŞARISIZ: {len(errors)} sorun")
