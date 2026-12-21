@@ -31,3 +31,6 @@ reports/*
 
 # Yerel tasarım referansı (repoya girmez)
 DESIGN-snowflake.md
+
+# Yerel test örnekleri (üçüncü taraf hasta görüntüleri; repoya girmez)
+Losemi_Test_Ornekleri/
