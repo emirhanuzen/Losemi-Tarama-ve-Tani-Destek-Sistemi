@@ -35,7 +35,6 @@ from src.config import (
     OUTPUTS_DIR,
     PATIENT_MODEL_FILE,
     RISK_NO_CELL_LEVEL,
-    RISK_RESULT_SUFFIX,
     SCALE_AUTO,
     STAGE_OUTPUT_DIRS,
 )
@@ -49,7 +48,6 @@ CLASS_LABELS = {"ALL": "ALL (akut lenfoblastik lösemi)", "AML": "AML (akut miye
 # Risk rozeti renkleri: Düşük yeşil (Healthy sınıf rengiyle aynı), Orta kehribar, Yüksek yumuşak kırmızı.
 # Orta için AML'nin mercan turuncusundan ayırt edilebilen sarıya yakın bir ton; Yüksek, sert kırmızı yerine gül kırmızısı.
 RISK_COLORS = {"Düşük": CLASS_COLORS["Healthy"], "Orta": "#e3a01b", "Yüksek": "#d1495b", RISK_NO_CELL_LEVEL: "#8a939a"}
-EXAMPLE_TYPE_NAMES = {"ALL": "ALL", "AML": "AML", "Healthy": "Healthy", "dusuk_guven": "Düşük güven"}
 # Karşılaştırma görselinde kontur rengi: pembe/mor zeminde ve sınıf renklerinden ayrı görünen sarı
 COMPARE_CONTOUR_COLOR = (255, 214, 0)
 # Yüklenebilecek en küçük görüntü kenarı (px): daha küçük görüntüde eritrosit çapı tahmini anlamsızlaşır
@@ -1036,27 +1034,6 @@ def top_features(per_group: int = 5) -> pd.DataFrame:
     order = {g: i for i, g in enumerate(GROUP_NAMES)}
     out = out.sort_values(["grup", "f_sirasi"], key=lambda s: s.map(order) if s.name == "grup" else s)
     return out[["oznitelik", "grup", "ad", "medyan_ALL", "medyan_AML", "medyan_Healthy"]].reset_index(drop=True)
-
-
-@st.cache_data(show_spinner=False)
-def example_images() -> pd.DataFrame:
-    """
-    Hazır örnek görüntüleri (reports/ornekler/ PDF'lerinin görüntüleri) listeler.
-
-    Kaynak outputs/risk/ornek_secimi<sonek>.csv. Yalnızca kaynağı "bilinmiyor" olan görüntüler alınır
-    (ALL-IDB türevleri lisans gereği gösterilmez).
-
-    Döndürür:
-        dosya_yolu, etiket, ornek_turu, metin sütunlu tablo; dosya yoksa boş tablo.
-    """
-    table = output_csv("risk", f"ornek_secimi{RISK_RESULT_SUFFIX}.csv")
-    if table is None:
-        return pd.DataFrame(columns=["dosya_yolu", "etiket", "ornek_turu", "metin"])
-    table = table[table["kaynak"] == "bilinmiyor"].reset_index(drop=True)
-    stems = table["dosya_yolu"].map(lambda p: " ".join(Path(p).stem.split()))
-    table["metin"] = [f"{EXAMPLE_TYPE_NAMES.get(t, t)} — {s}" + (f" (gerçek sınıf: {e})" if t == "dusuk_guven" else "")
-                      for t, s, e in zip(table["ornek_turu"], stems, table["etiket"])]
-    return table[["dosya_yolu", "etiket", "ornek_turu", "metin"]]
 
 
 # ---------------------------------------------------------------------------

@@ -3389,3 +3389,36 @@ hazır ayar 96 px. v2'nin hatası ölçekten değil, laboratuvar farkından geli
 
 - `python -m tests.test_arayuz` (WSL): tüm bölümler geçti; yeni 6. bölüm ölçek seçeneğini sınar. Bölümler ayrı ayrı da
   çalıştırılabilir (`python -m tests.test_arayuz 2 6`).
+
+---
+
+## Arayüz: üç gruplu hazır örnekler
+
+**Ne yapıldı:** Hazır örnekler üç modeli de gösterecek şekilde yeniden düzenlendi (`app/hazir_ornekler.py`,
+`app/sayfa_analiz.py`). Önceki 7 örneklik liste arayüzden kalktı; aynı 7 görüntü testlerde kullanılmaya devam ediyor.
+Her kartta gerçek cevap, önerilen ayar ve beklenen sonuç yazar. Seçilen örneğin ayarları uygulanır, bilgi kutusunda
+gösterilir ve elle değiştirilebilir.
+
+| Grup | Örnek | Ayar | Gerçek sonuç |
+|---|---|---|---|
+| v2: Kaggle | ALL, `acute_lymphocytic (193)` | v2, otomatik, tek görüntü | Yüksek, ALL 18/18 |
+| v2: Kaggle | AML, `acute_myeloid (8)` | aynı | Yüksek, AML 8/8 |
+| v2: Kaggle | Healthy, `healthy_blood_cell (646)` | aynı | Düşük, Healthy 3/4 (1 hücre yanlışlıkla AML) |
+| v2 / v4: Münih TEST | Lenfosit, `LYT_3721` | Münih ölçeği, model kullanıcıda | v2 AML 0,978 (yanlış); v4 Healthy 0,990 (doğru) |
+| blast_tipi_v1: LA TEST | hasta_08 (ALL), 15 kırpım | v4, LA 100x, tek hücre, Hasta modu, Ek analiz | v4 ALL (8 ALL, 5 AML, 2 Healthy); blast ALL 0,665 |
+| blast_tipi_v1: LA TEST | hasta_34 (AML), 15 kırpım | aynı | v4 AML (14 AML, 1 ALL); blast AML 0,278 |
+
+**Seçim nasıl yapıldı:**
+- Münih: 180 TEST lenfositinde v2 165'ine AML, v4 172'sine Healthy diyor. Tek hücre bulunan ve iki modelin de emin olduğu
+  görüntü alındı.
+- Hastalar: hem v4 baskın tipi hem blast_tipi_v1'i doğru olan ve herhangi bir görüntü çıkarılınca sonucu değişmeyen
+  hastalar (skor aralığı hasta_08'de 0,652–0,687, hasta_34'te 0,255–0,294).
+- Bunlar gösterim örnekleridir. Hiçbir metrikte, eşikte veya model kararında kullanılmaz. Aynı ayarda blast_tipi_v1 9
+  hastadan 6'sını, v4 baskın tipi 9 hastadan 5'ini doğru buluyor.
+- v4 Münih veri setini eğitimde gördü; Almanya örneği bağımsız bir başarı ölçüsü değildir.
+
+**Lisans:** Repoya yalnızca Münih görüntüsü girer (Matek ve ark. 2019, TCIA, CC BY 3.0; `app/ornekler/KAYNAK.txt`).
+LeukemiaAttri kırpımları yerel klasörden okunur; klasör yoksa grup gizlenir.
+
+- `python -m tests.test_arayuz 8`: gruplar, uygulanan ayarlar, beklenen sonuçlar, v2 / v4 karşılaştırması ve yerel veri
+  yokken 3. grubun gizlenmesi.

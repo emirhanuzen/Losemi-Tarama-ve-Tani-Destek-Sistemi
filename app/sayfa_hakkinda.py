@@ -54,11 +54,15 @@ def page() -> None:
         "belirtilmemiş; aynı görüntünün döndürme, renk ve kırpma augmentasyonlarını içeriyor.\n"
         "- **ALL-IDB (Milano Üniversitesi):** Kaggle'daki ALL ve Healthy görüntülerinin bir kısmının ALL-IDB1/2 "
         "türevi olduğu bu projede tespit edildi. Eğitim/test ayrımı bu kaynak eşleşmelerine göre yapıldı. ALL-IDB "
-        "lisans gereği repoya girmez ve arayüzde gösterilmez; hazır örnekler yalnızca kaynağı bilinmeyen "
+        "lisans gereği repoya girmez ve arayüzde gösterilmez; Kaggle hazır örnekleri yalnızca kaynağı bilinmeyen "
         "görüntülerden seçildi.\n"
         "- **Münih AML sitomorfoloji veri seti (Matek ve ark., 2019):** AML blast morfolojisi için literatürdeki "
         "başlıca açık veri setlerinden biri; arka plan ve karşılaştırma kaynağı olarak listelendi. Kaggle AML "
-        "görüntülerinin bu veri setiyle eşleşmesi bu projede test edilmedi.")
+        "görüntülerinin bu veri setiyle eşleşmesi bu projede test edilmedi. Analiz sayfasındaki Almanya örneği bu veri "
+        "setindendir: Matek ve ark. 2019, TCIA, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) "
+        "(TIFF'ten PNG'ye çevrildi).\n"
+        "- **LeukemiaAttri (Pakistan):** lisansı belirsiz olduğu için görüntüleri repoda yoktur; hasta örnekleri yalnızca "
+        "yerel kopyası olan bilgisayarda görünür.")
 
     st.subheader("Kısıtlar")
     st.markdown(

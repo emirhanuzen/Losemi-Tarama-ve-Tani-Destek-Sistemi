@@ -1,0 +1,10 @@
+munih_LYT_3721.png
+------------------
+Sağlıklı lenfosit (LYT). Matek ve ark. 2019, TCIA, CC BY 3.0.
+
+Veri seti : C. Matek, S. Schwarz, C. Marr, K. Spiekermann, "A Single-cell Morphological Dataset of Leukocytes from AML
+            Patients and Non-malignant Controls (AML-Cytomorphology_LMU)", The Cancer Imaging Archive (TCIA), 2019.
+            https://doi.org/10.7937/tcia.2019.36f5o9ld
+Lisans    : Creative Commons Attribution 3.0 Unported (CC BY 3.0), https://creativecommons.org/licenses/by/3.0/
+Dosya     : LYT/LYT_3721.tiff
+Değişiklik: TIFF dosyası kayıpsız PNG'ye çevrildi, saydamlık kanalı atıldı; piksel değerleri ve boyut (400x400) aynı.

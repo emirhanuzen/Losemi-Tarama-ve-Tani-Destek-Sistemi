@@ -2,8 +2,8 @@
 Analiz sayfası: hero alanı (başlık ve outputs/ CSV'lerinden metrik kartları) ve klinik uyarı şeridi, rozetli
 seçilebilir model kartları ve iki sekme.
 
-- Tek görüntü: görüntü kaynağı (kart); boş durumda büyük, ortalanmış yükleme alanı ve tıklanınca analizi başlatan
-  örnek önizlemeleri; analizde ikonlu adım şeridi, risk göstergeli özet kartı, düşük güven kartı, sekmeli görüntü
+- Tek görüntü: görüntü kaynağı (kart; hazır örnekler üç grupta, app.hazir_ornekler); boş durumda büyük, ortalanmış
+  yükleme alanı; analizde ikonlu adım şeridi, risk göstergeli özet kartı, düşük güven kartı, sekmeli görüntü
   kartı (orijinal / segmentasyon maskesi / işaretli hücreler), hücre dağılımı halka grafiği, belirgin PDF butonu,
   sekmeli aşama ayrıntıları.
 - Hasta modu: aynı hastanın birden çok görüntüsü (önizleme ızgarası); hücreler birleştirilerek hasta özeti kartı,
@@ -28,6 +28,14 @@ from app.hasta import (
     patient_blast_type,
     patient_risk,
 )
+from app.hazir_ornekler import (
+    EXAMPLES,
+    GROUPS,
+    LOCAL_MISSING_TEXT,
+    example_files,
+    group_examples,
+    settings_text,
+)
 from app.ortak import (
     COMPARE_CONTOUR_COLOR,
     DEFAULT_SCALE,
@@ -43,8 +51,6 @@ from app.ortak import (
     class_donut,
     compare_methods,
     ensure_model,
-    example_bytes,
-    example_images,
     example_thumbnail,
     fmt_dec,
     image_key,
@@ -87,7 +93,10 @@ PREVIEW_COLUMNS = 6    # Hasta modunda seçilen görüntülerin önizleme ızgar
 INPUT_KEY = "analiz_girdisi"
 MODEL_KEY = "model_secimi"
 SOURCE_KEY = "goruntu_kaynagi"
-EXAMPLE_KEY = "ornek_secimi"
+EXAMPLE_KEY = "secili_ornek"      # seçili hazır örnek (app.hazir_ornekler.EXAMPLES anahtarı; widget değildir)
+COMPARE_KEY = "ornek_karsilastir"  # v2 / v4 yan yana karşılaştırması açık olan örnek
+PATIENT_SOURCE_KEY = "hasta_kaynak"
+PATIENT_LABEL_KEY = "hasta_etiketi"
 PATIENT_KEY = "hasta_girdisi"
 PATIENT_EXPERIMENTAL_KEY = "hasta_deneysel"
 SOURCES = ["Hazır örnek", "Görüntü yükle"]
@@ -248,22 +257,200 @@ def choose_scale() -> dict:
             "single_cell": bool(crop)}
 
 
-def pick_example(idx: int, model_key: str, scale: dict) -> None:
+def example_settings_now() -> dict:
+    """Widget'lardaki geçerli ayarları hazır örnek ayarlarıyla (EXAMPLES[...]["ayar"]) aynı biçimde döndürür."""
+    state = st.session_state
+    return {"model": state.get(MODEL_KEY, DEFAULT_ANALYSIS_MODEL),
+            "olcek": SCALE_MANUAL if state.get(SCALE_MANUAL_KEY) else state.get(SCALE_KEY, SCALE_AUTO),
+            "tek_hucre": bool(state.get(SCALE_CROP_KEY)), "hasta": state.get(MODE_KEY) == MODES[1],
+            "ek_analiz": experimental_on()}
+
+
+def example_patient_input(key: str) -> dict:
     """
-    Karşılama panelindeki bir örnek önizlemesine tıklanınca o örneği seçer ve analizi başlatır (buton geri çağrısı;
-    widget durumu çizimden önce güncellenir).
+    Hasta örneğinin analiz girdisini (görüntü baytları ve etiket) yerel klasörden okur.
 
     Parametreler:
-        idx: example_images tablosundaki satır indeksi.
-        model_key: Seçili sınıflandırıcı.
-        scale: Görüntü ölçeği seçimi (choose_scale).
+        key: EXAMPLES anahtarı (hasta örneği).
+
+    Döndürür:
+        {"goruntuler": [{veri, ad}], "etiket"}.
     """
-    st.session_state[SOURCE_KEY] = SOURCES[0]
-    st.session_state[EXAMPLE_KEY] = idx
-    path = example_images().loc[idx, "dosya_yolu"]
-    data = example_bytes(path)
-    if data is not None:
-        st.session_state[INPUT_KEY] = {"veri": data, "ad": Path(path).name, "model": model_key, "olcek": scale}
+    return {"goruntuler": [{"veri": p.read_bytes(), "ad": p.name} for p in example_files(key)],
+            "etiket": EXAMPLES[key]["ad"]}
+
+
+def pick_example(key: str) -> None:
+    """
+    Hazır örneği seçer: önerilen ayarları widget'lara uygular (sonradan elle değiştirilebilir) ve analizi başlatır
+    (buton geri çağrısı; widget durumu çizimden önce güncellenir). Modeli kullanıcıya bırakılan örnekte (Münih) model
+    kartına dokunulmaz ve analiz başlatılmaz.
+
+    Parametreler:
+        key: EXAMPLES anahtarı.
+    """
+    ex, state = EXAMPLES[key], st.session_state
+    settings, files = ex["ayar"], example_files(key)
+    if not files:
+        return
+    state[EXAMPLE_KEY] = key
+    state.pop(COMPARE_KEY, None)
+    if settings["model"]:
+        state[MODEL_KEY] = settings["model"]
+    state[MODE_KEY] = MODES[1] if settings["hasta"] else MODES[0]
+    state[SCALE_KEY], state[SCALE_CROP_KEY] = settings["olcek"], settings["tek_hucre"]
+    state[SCALE_MANUAL_KEY] = False
+    state[PATIENT_EXPERIMENTAL_KEY] = settings["ek_analiz"]
+    scale = {"scale": settings["olcek"], "manual_diameter": None, "single_cell": settings["tek_hucre"]}
+    if settings["hasta"]:
+        state[PATIENT_SOURCE_KEY], state[PATIENT_LABEL_KEY] = SOURCES[0], ex["ad"]
+        state[PATIENT_KEY] = {**example_patient_input(key), "model": settings["model"], "olcek": scale}
+        return
+    state[SOURCE_KEY] = SOURCES[0]
+    if settings["model"]:
+        state[INPUT_KEY] = {"veri": files[0].read_bytes(), "ad": files[0].name, "model": settings["model"],
+                            "olcek": scale}
+    else:
+        state.pop(INPUT_KEY, None)   # önceki örneğin sonucu bu örneğinki sanılmasın
+
+
+def toggle_compare(key: str) -> None:
+    """
+    "v2 / v4 karşılaştır" sonucunu açar / kapatır (buton geri çağrısı).
+
+    Parametreler:
+        key: EXAMPLES anahtarı.
+    """
+    st.session_state[COMPARE_KEY] = None if st.session_state.get(COMPARE_KEY) == key else key
+
+
+def example_card(key: str, selected: bool) -> None:
+    """
+    Tek bir hazır örneğin kartı: önizleme, gerçek cevap, önerilen ayar, beklenen sonuç ve seçme butonu.
+
+    Parametreler:
+        key: EXAMPLES anahtarı.
+        selected: Örnek şu an seçili mi.
+    """
+    ex = EXAMPLES[key]
+    with st.container(key=f"ornek_kutu_{key}"):
+        thumb = example_thumbnail(str(example_files(key)[0]))
+        if thumb is not None:
+            st.image(thumb, width="stretch")
+        facts = (("Gerçek cevap", ex["gercek"]), ("Önerilen ayar", settings_text(ex["ayar"])),
+                 ("Beklenen sonuç", ex["sonuc"]))
+        st.html(f"<div class='ornek-bilgi'><div class='ornek-ad'>{ex['ad']}</div>"
+                + "".join(f"<div><span>{name}</span>{text}</div>" for name, text in facts) + "</div>")
+        st.button("Seçili" if selected else "Bu örneği aç", key=f"ornek_kart_{key}", on_click=pick_example,
+                  args=(key,), width="stretch", icon=":material/check:" if selected else ":material/play_arrow:")
+
+
+def example_group(group: str, columns: int) -> None:
+    """
+    Bir örnek grubunu başlığı ve notuyla çizer; grubun dosyaları yoksa yalnızca "Yerel veri bulunamadı" notu.
+
+    Parametreler:
+        group: GROUPS anahtarı.
+        columns: Yan yana kart sayısı.
+    """
+    keys = group_examples(group)
+    if not keys:
+        if group == "pakistan":
+            st.caption(f"{LOCAL_MISSING_TEXT}: Pakistan hastaları örneği yalnızca görüntülerin yerel kopyası olan "
+                       "bilgisayarda gösterilir (lisans nedeniyle repoda yok).")
+        else:
+            st.caption(f"{GROUPS[group]['ad']}: örnek görüntüler diskte yok (README → Veri seti).")
+        return
+    st.html(f"<div class='ornek-grup'>{GROUPS[group]['ad']}<small>{GROUPS[group]['not']}</small></div>")
+    for col, key in zip(st.columns(columns, gap="small"), keys):
+        with col:
+            example_card(key, st.session_state.get(EXAMPLE_KEY) == key)
+
+
+def example_gallery() -> None:
+    """Üç gruplu hazır örnek galerisi: üst satırda Kaggle (3 kart), altta Münih (1) ve Pakistan (2)."""
+    example_group("kaggle", 3)
+    left, right = st.columns([1, 2], gap="small")
+    with left:
+        example_group("munih", 1)
+    with right:
+        example_group("pakistan", 2)
+
+
+def selected_example(patient: bool) -> str | None:
+    """
+    Seçili hazır örneği döndürür; örnek geçerli analiz moduna ait değilse veya dosyası yoksa None.
+
+    Parametreler:
+        patient: Hasta modu açık mı.
+
+    Döndürür:
+        EXAMPLES anahtarı veya None.
+    """
+    key = st.session_state.get(EXAMPLE_KEY)
+    return key if key in EXAMPLES and EXAMPLES[key]["ayar"]["hasta"] == patient and example_files(key) else None
+
+
+def choose_example(patient: bool) -> str | None:
+    """
+    Hazır örnek seçimini çizer: seçim yokken galeri açık; seçimden sonra uygulanan ayarların bilgi kutusu ve örneğin
+    bilgileri, galeri kapalı bir bölümde kalır. Ayarlar sonradan değiştirildiyse bu da yazılır.
+
+    Parametreler:
+        patient: Hasta modu açık mı.
+
+    Döndürür:
+        Seçili örneğin anahtarı veya None.
+    """
+    key = selected_example(patient)
+    if key is None:
+        example_gallery()
+        return None
+    ex = EXAMPLES[key]
+    now = example_settings_now()
+    changed = any(now[name] != value for name, value in ex["ayar"].items() if value is not None)
+    st.info(f"Bu örnek için uygulanan ayarlar: **{settings_text(ex['ayar'])}**"
+            + ("  \nAyarları sonradan değiştirdiniz; beklenen sonuç yukarıdaki ayarlar içindir." if changed else ""),
+            icon=":material/tune:")
+    st.markdown(f"**{ex['ad']}** · Gerçek cevap: **{ex['gercek']}** · Beklenen sonuç: {ex['sonuc']}")
+    if ex["ayar"]["model"] is None:
+        st.markdown("Önce v2 ile analiz edin, sonra v4 kartına geçip tekrar analiz edin.")
+        st.button("Karşılaştırmayı kapat" if st.session_state.get(COMPARE_KEY) == key else "v2 / v4 karşılaştır",
+                  key="ornek_karsilastir_dugme", on_click=toggle_compare, args=(key,), icon=":material/compare:")
+    st.caption(GROUPS[ex["grup"]]["not"])
+    with st.expander("Başka bir hazır örnek seç"):
+        example_gallery()
+    return key
+
+
+def show_model_comparison(key: str) -> None:
+    """
+    Seçili örneği, örneğin önerilen ölçeğiyle v2 ve v4'te analiz edip iki sonucu yan yana gösterir.
+
+    Parametreler:
+        key: EXAMPLES anahtarı (tek görüntü örneği).
+    """
+    ex, path = EXAMPLES[key], example_files(key)[0]
+    scale = {"scale": ex["ayar"]["olcek"], "manual_diameter": None, "single_cell": ex["ayar"]["tek_hucre"]}
+    with st.container(key="kart_ornek_karsilastirma"):
+        st.html(card_title("v2 / v4 karşılaştırması", f"Aynı görüntü, aynı ölçek. Gerçek cevap: {ex['gercek']}"))
+        for col, model_key in zip(st.columns(2, gap="medium"), ("v2", "v4")):
+            with col:
+                st.markdown(f"**{ANALYSIS_MODELS[model_key]['ad']}**")
+                if ensure_model(model_key) is None:
+                    continue
+                strip = st.empty()
+                try:
+                    result = analyze_with_progress(path.read_bytes(), path.name, model_key, strip=strip, scale=scale)
+                except Exception as exc:  # noqa: BLE001 — bir modelin hatası diğerinin sonucunu gizlemesin
+                    st.error(f"Analiz yapılamadı: {exc}", icon=":material/error:")
+                    continue
+                strip.empty()
+                st.markdown(summary_card_html(result["risk"]), unsafe_allow_html=True)
+                for _, cell in result["hucreler"].iterrows():
+                    st.markdown(f"Hücre {cell['hucre_no']}: **{cell['sinif']}** · P(ALL) {fmt_num(cell['p_ALL'], 3)} · "
+                                f"P(AML) {fmt_num(cell['p_AML'], 3)} · P(Healthy) {fmt_num(cell['p_Healthy'], 3)}")
+        st.caption(GROUPS[ex["grup"]]["not"])
 
 
 def start_from_upload(model_key: str, scale: dict) -> None:
@@ -276,6 +463,7 @@ def start_from_upload(model_key: str, scale: dict) -> None:
     """
     uploaded = st.session_state.get(WELCOME_UPLOAD_KEY)
     if uploaded is not None:
+        st.session_state.pop(EXAMPLE_KEY, None)
         st.session_state[INPUT_KEY] = {"veri": uploaded.getvalue(), "ad": uploaded.name, "model": model_key,
                                        "olcek": scale}
 
@@ -297,24 +485,13 @@ def choose_input(model_key: str, scale: dict) -> None:
         left, right = st.columns([4, 1], gap="large", vertical_alignment="top")
         with left:
             source = st.radio("Görüntü kaynağı", SOURCES, horizontal=True, key=SOURCE_KEY,
-                              captions=["Kilitli testten 7 görüntü", "JPG, PNG veya TIF"],
-                              help="Hazır örnekler, kaynağı bilinmeyen kilitli test görüntülerinden seçildi "
-                                   "(reports/ornekler/ PDF'lerinin görüntüleri).")
+                              captions=["Üç grup, gerçek cevaplarıyla", "JPG, PNG veya TIF"],
+                              help="Hazır örnekler gösterim için seçildi; başarı oranı değildir.")
             if source == SOURCES[0]:
-                examples = example_images()
-                if examples.empty:
-                    st.error("Hazır örnek listesi bulunamadı (outputs/risk/ornek_secimi_kalibre.csv). "
-                             "`python -m src.risk_analysis analiz` ile üretilebilir.")
-                    return
-                idx = st.selectbox("Örnek görüntü", examples.index, format_func=lambda i: examples.loc[i, "metin"],
-                                   key=EXAMPLE_KEY)
-                row = examples.loc[idx]
-                data = example_bytes(row["dosya_yolu"])
-                name = Path(row["dosya_yolu"]).name
-                thumb = example_thumbnail(row["dosya_yolu"]) if data is not None else None
-                if data is None:
-                    st.error(f"Örnek görüntü diskte yok: `{row['dosya_yolu']}`. Veri setini `data/raw/` altına "
-                             "yerleştirin (README → Veri seti) veya kendi görüntünüzü yükleyin.")
+                key = choose_example(patient=False)
+                if key is not None:
+                    path = example_files(key)[0]
+                    data, name, thumb = path.read_bytes(), path.name, example_thumbnail(str(path))
             else:
                 uploaded = st.file_uploader("Kan yayması görüntüsü (JPG, PNG, TIF)", type=UPLOAD_TYPES,
                                             key="tek_yukle")
@@ -333,10 +510,7 @@ def choose_input(model_key: str, scale: dict) -> None:
 def welcome_panel(model_key: str, scale: dict) -> None:
     """
     Boş durum: henüz analiz yokken karşılama paneli — kısa açıklama, büyük ve ortalanmış yükleme alanı (dosya
-    bırakılınca analiz başlar), altında tıklanınca analizi başlatan hazır örnek önizlemeleri ve işlem hattı şeridi.
-
-    Hazır örnekler yalnızca kaynağı "bilinmiyor" olan Kaggle görüntüleridir (app.ortak.example_images); ALL-IDB ve
-    LeukemiaAttri görüntüleri gösterilmez.
+    bırakılınca analiz başlar) ve işlem hattı şeridi. Hazır örnekler üstteki girdi kartındadır (example_gallery).
 
     Parametreler:
         model_key: Seçili sınıflandırıcı (başlatılan analiz bu modelle yapılır).
@@ -349,24 +523,13 @@ def welcome_panel(model_key: str, scale: dict) -> None:
                 "<ellipse cx='21' cy='22.5' rx='5' ry='6.4' transform='rotate(-28 21 22.5)' fill='#0b3d91'/></svg>"
                 "<h3>Analiz için bir kan yayması görüntüsü bırakın</h3>"
                 "<p>Lökosit çekirdekleri bulunur, her hücre ALL, AML veya normal olarak sınıflanır ve görüntü için risk "
-                "seviyesi hesaplanır. Dosya bırakıldığında ya da bir örneğe tıklandığında analiz hemen başlar.</p>"
+                "seviyesi hesaplanır. Dosya bırakıldığında analiz hemen başlar; yukarıdaki hazır örnekleri de "
+                "deneyebilirsiniz.</p>"
                 "</div>")
         _, mid, _ = st.columns([1, 4, 1])
         with mid:
             st.file_uploader("Kan yayması görüntüsü (JPG, PNG, TIF)", type=UPLOAD_TYPES, key=WELCOME_UPLOAD_KEY,
                              on_change=start_from_upload, args=(model_key, scale), label_visibility="collapsed")
-        examples = example_images()
-        if not examples.empty:
-            st.html("<div class='karsilama-ara'><span>ya da hazır bir örnekle deneyin</span></div>")
-            cols = st.columns(len(examples), gap="small")
-            for col, (i, row) in zip(cols, examples.iterrows()):
-                thumb = example_thumbnail(row["dosya_yolu"])
-                with col, st.container(key=f"ornek_kutu_{i}"):
-                    if thumb is not None:
-                        st.image(thumb, width="stretch")
-                    label = row["metin"].split(" — ")[0]
-                    st.button(label, key=f"ornek_kart_{i}", on_click=pick_example, args=(i, model_key, scale),
-                              width="stretch", help=row["metin"], icon=":material/play_arrow:")
         st.markdown(step_strip_html(None), unsafe_allow_html=True)
 
 
@@ -641,8 +804,12 @@ def single_image_tab(model_key: str, scale: dict) -> None:
     """
     choose_input(model_key, scale)
     current = st.session_state.get(INPUT_KEY)
+    example = selected_example(patient=False) if st.session_state.get(SOURCE_KEY, SOURCES[0]) == SOURCES[0] else None
+    if example is not None and st.session_state.get(COMPARE_KEY) == example:
+        show_model_comparison(example)
     if current is None:
-        welcome_panel(model_key, scale)
+        if example is None:
+            welcome_panel(model_key, scale)
         return
     used_model = current.get("model", DEFAULT_ANALYSIS_MODEL)
     used_scale = current.get("olcek", DEFAULT_SCALE)
@@ -698,8 +865,8 @@ def preview_grid(items: list[tuple[np.ndarray | None, str]], columns: int = PREV
 
 def choose_patient_input(model_key: str, scale: dict) -> None:
     """
-    Aynı hastanın görüntülerini (hazır örneklerden çoklu seçim veya çoklu yükleme) ve hasta etiketini seçtirir; seçilen
-    görüntüleri önizleme ızgarasında gösterir; "Hasta analizi" ile seçimi oturum durumuna yazar.
+    Aynı hastanın görüntülerini (hazır hasta örneği veya çoklu yükleme) ve hasta etiketini seçtirir; seçilen görüntüleri
+    önizleme ızgarasında gösterir; "Hasta analizi" ile seçimi oturum durumuna yazar.
 
     Parametreler:
         model_key: Seçili sınıflandırıcı (girdiyle birlikte saklanır).
@@ -709,32 +876,21 @@ def choose_patient_input(model_key: str, scale: dict) -> None:
     with st.container(key="kart_hasta_girdi"):
         left, right = st.columns([3, 2], gap="large")
         with left:
-            source = st.radio("Görüntü kaynağı", ["Hazır örneklerden seç", "Görüntü yükle"], horizontal=True,
-                              key="hasta_kaynak", captions=["Çoklu seçim (gösterim amaçlı)", "Birden çok dosya"])
-            if source == "Hazır örneklerden seç":
-                examples = example_images()
-                if examples.empty:
-                    st.error("Hazır örnek listesi bulunamadı (outputs/risk/ornek_secimi_kalibre.csv).")
-                    return
-                chosen = st.multiselect("Örnek görüntüler", examples.index,
-                                        format_func=lambda i: examples.loc[i, "metin"], key="hasta_ornekler",
-                                        placeholder="Bir veya daha fazla görüntü seçin")
-                st.caption("Hazır örnekler farklı hastalardan gelir; burada yalnızca hasta modunun gösterimi içindir.")
-                for i in chosen:
-                    path = examples.loc[i, "dosya_yolu"]
-                    data = example_bytes(path)
-                    if data is None:
-                        st.error(f"Örnek görüntü diskte yok: `{path}`.")
-                        continue
-                    images.append({"veri": data, "ad": Path(path).name})
-                    thumbs.append((example_thumbnail(path), Path(path).name))
+            source = st.radio("Görüntü kaynağı", SOURCES, horizontal=True, key=PATIENT_SOURCE_KEY,
+                              captions=["Pakistan hastaları (yerel veri)", "Birden çok dosya"])
+            if source == SOURCES[0]:
+                key = choose_example(patient=True)
+                if key is not None:
+                    images = example_patient_input(key)["goruntuler"]
+                    thumbs = [(bytes_thumbnail(img["veri"]), img["ad"]) for img in images]
             else:
                 uploaded = st.file_uploader("Aynı hastaya ait kan yayması görüntüleri (JPG, PNG, TIF)",
                                             type=UPLOAD_TYPES, accept_multiple_files=True, key="hasta_yukle")
                 images = [{"veri": u.getvalue(), "ad": u.name} for u in uploaded or []]
                 thumbs = [(bytes_thumbnail(img["veri"]), img["ad"]) for img in images]
         with right:
-            label = st.text_input("Hasta etiketi (raporda görünür)", value="Hasta 1", key="hasta_etiketi",
+            st.session_state.setdefault(PATIENT_LABEL_KEY, "Hasta 1")   # hazır örnek seçimi de bu anahtarı yazar
+            label = st.text_input("Hasta etiketi (raporda görünür)", key=PATIENT_LABEL_KEY,
                                   max_chars=40,
                                   help="Kimlik bilgisi girmeyin; yalnızca raporları ayırt etmek için kısa bir etiket.")
             # Deneysel ek analiz burada değil, model bölümündeki "Ek analiz" kartından açılır (tek kontrol noktası)

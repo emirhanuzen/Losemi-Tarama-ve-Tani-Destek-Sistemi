@@ -406,8 +406,13 @@ h2, h3 { letter-spacing: -0.015em; }
   transition: background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
 }
 .st-key-karsilama_yukle [data-testid="stFileUploaderDropzone"]:hover { border-color: var(--ana); background: var(--ana-acik); box-shadow: var(--golge-mavi); }
-.karsilama-ara { display: flex; align-items: center; gap: 0.8rem; color: var(--soluk); font-size: 0.84rem; margin: 1.2rem 0 0.8rem; }
-.karsilama-ara::before, .karsilama-ara::after { content: ""; flex: 1; height: 1px; background: var(--cizgi-koyu); }
+/* Hazır örnek grupları: başlık + not, kart içinde etiketli bilgi satırları */
+.ornek-grup { font-weight: 600; font-size: 0.95rem; margin: 0.5rem 0 0.1rem; }
+.ornek-grup small { display: block; font-weight: 400; font-size: 0.78rem; color: var(--soluk); }
+.ornek-bilgi { font-size: 0.8rem; line-height: 1.35; padding: 0.1rem 0.2rem; }
+.ornek-bilgi .ornek-ad { font-weight: 600; font-size: 0.88rem; margin-bottom: 0.2rem; }
+.ornek-bilgi span { display: block; color: var(--soluk); font-size: 0.72rem; margin-top: 0.25rem; }
+[class*="st-key-ornek_kutu"] img { height: 130px; object-fit: cover; border-radius: 10px; }
 [class*="st-key-ornek_kutu"] { border: 1px solid var(--cizgi); border-radius: 16px; padding: 0.45rem; background: #ffffff;
                                box-shadow: var(--golge); transition: border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease; }
 [class*="st-key-ornek_kutu"]:hover { border-color: var(--ana); box-shadow: var(--golge-hover); transform: translateY(-3px); }

@@ -587,7 +587,7 @@ python -m src.classifier               # son model (models/) ve kilitli test set
 python -m src.leakage_analysis         # eski modelin temiz değerlendirmesi, kaynak kısayolu testi, karşılaştırma
 python -m src.risk_analysis            # risk eşikleri (outputs/risk/) ve örnek PDF raporlar (reports/ornekler/)
 python -m src.pipeline --goruntu <yol> --pdf   # tek görüntü: uçtan uca analiz ve PDF rapor (reports/)
-python -m tests.test_arayuz            # arayüz testi: tüm sayfalar, 7 hazır örnek, PDF indirme
+python -m tests.test_arayuz            # arayüz testi: sayfalar, 7 kayıtlı görüntü, hazır örnekler, PDF
 # Dış doğrulama (ALL-IDB ve Münih veri seti ayrıca indirilir; LOSEMI_ALLIDB_DIR / LOSEMI_MUNICH_DIR)
 python -m src.external_validation allidb segmentasyon allidb2_teshis   # ALL-IDB (outputs/external/)
 python -m src.munich_overlap && python -m src.munich_overlap kapsamli  # Münih ↔ Kaggle kaynak ön kontrolü
@@ -644,10 +644,30 @@ Arayüz açık temalı ve mavi tonludur (ana renk `#1a6fd6`): her sayfanın üst
 
 | Sayfa | İçerik |
 |---|---|
-| **Analiz** | Mavi gradyanlı hero alanı (proje adı, açıklama; `outputs/` CSV'lerinden yarı saydam dört metrik kartı: Kaggle test F1, veri kaynağı / ülke, deneysel hasta düzeyi ALL/AML, öznitelik sayısı) ve klinik uyarı; rozetli sınıflandırıcı kartları (varsayılan v2; v4 araştırma modeli; rozetler: eğitim kaynağı sayısı, Kaggle F1, dış veri özgüllüğü). Seçim kart odaklıdır: radyo dairesi yok, kartın her yerine tıklanır (klavyeyle ok tuşları), seçili kartta mavi kenarlık ve ✓ rozeti. Altında **Ek analiz** başlığıyla mor kenarlı `blast_tipi_v1` kartı (deneysel hasta düzeyi ALL/AML; rozetler: Deneysel, hasta düzeyi doğruluk, doğru hasta sayısı, tek laboratuvar): v2/v4'ün alternatifi değil, hasta modunda onların üstüne eklenen analizdir; tıklanınca açılır/kapanır ve açılınca Hasta moduna geçilir, Tek görüntü modunda soluk görünür. Analiz modu segment kontrolüyle seçilir. **Tek görüntü** modu: görüntü yükleme (JPG, PNG, TIF) veya 7 hazır örnekten seçim; boş durumda büyük yükleme alanı ve tıklanınca analizi başlatan örnek önizlemeleri; ikonlu adım şeridi (Ön işleme → Segmentasyon → Hücre çıkarma → Öznitelik → Sınıflandırma → Risk raporu); yarım daire risk göstergeli özet kartı (risk seviyesi, anormal hücre oranı, toplam hücre, güven), düşük güven için sarı uyarı kartı, hücre dağılımı halka grafiği, sekmeli görüntü kartı (işaretli hücreler / orijinal / segmentasyon maskesi), aşama ayrıntıları (ön işleme, segmentasyon ve üç yöntemin karşılaştırması, hücre ızgarası) ve PDF rapor. **Hasta modu**: aynı hastanın birden çok görüntüsü (çoklu yükleme veya hazır örneklerden çoklu seçim), hücreler birleştirilerek hasta düzeyi risk, görüntü başına tablo, önizlemeler, hasta PDF raporu; Ek analiz kartı açıksa (varsayılan kapalı) deneysel hasta düzeyi blast tipi. Kenar çubuğundaki sistem durumu v2, v4 ve blast_tipi_v1 satırlarını gösterir |
+| **Analiz** | Mavi gradyanlı hero alanı (proje adı, açıklama; `outputs/` CSV'lerinden yarı saydam dört metrik kartı: Kaggle test F1, veri kaynağı / ülke, deneysel hasta düzeyi ALL/AML, öznitelik sayısı) ve klinik uyarı; rozetli sınıflandırıcı kartları (varsayılan v2; v4 araştırma modeli; rozetler: eğitim kaynağı sayısı, Kaggle F1, dış veri özgüllüğü). Seçim kart odaklıdır: radyo dairesi yok, kartın her yerine tıklanır (klavyeyle ok tuşları), seçili kartta mavi kenarlık ve ✓ rozeti. Altında **Ek analiz** başlığıyla mor kenarlı `blast_tipi_v1` kartı (deneysel hasta düzeyi ALL/AML; rozetler: Deneysel, hasta düzeyi doğruluk, doğru hasta sayısı, tek laboratuvar): v2/v4'ün alternatifi değil, hasta modunda onların üstüne eklenen analizdir; tıklanınca açılır/kapanır ve açılınca Hasta moduna geçilir, Tek görüntü modunda soluk görünür. Analiz modu segment kontrolüyle seçilir. **Tek görüntü** modu: görüntü yükleme (JPG, PNG, TIF) veya üç gruplu [hazır örnekler](#hazır-örnekler); boş durumda büyük yükleme alanı; ikonlu adım şeridi (Ön işleme → Segmentasyon → Hücre çıkarma → Öznitelik → Sınıflandırma → Risk raporu); yarım daire risk göstergeli özet kartı (risk seviyesi, anormal hücre oranı, toplam hücre, güven), düşük güven için sarı uyarı kartı, hücre dağılımı halka grafiği, sekmeli görüntü kartı (işaretli hücreler / orijinal / segmentasyon maskesi), aşama ayrıntıları (ön işleme, segmentasyon ve üç yöntemin karşılaştırması, hücre ızgarası) ve PDF rapor. **Hasta modu**: aynı hastanın birden çok görüntüsü (çoklu yükleme veya hazır hasta örneği), hücreler birleştirilerek hasta düzeyi risk, görüntü başına tablo, önizlemeler, hasta PDF raporu; Ek analiz kartı açıksa (varsayılan kapalı) deneysel hasta düzeyi blast tipi. Kenar çubuğundaki sistem durumu v2, v4 ve blast_tipi_v1 satırlarını gösterir |
 | **Model Performansı** | Başlık bandının altında üç modelin özeti (v2, v4, blast_tipi_v1: görev, başarılı olduğu yer, sınırlama; sayılar `outputs/` CSV'lerinden) ve v2 / v4 anormal hücre tespiti grafiği (LeukemiaAttri TEST); LOSO ve LA TEST tablolarının yanında grafikleri; ardından model karşılaştırması, kilitli test, risk seviyesi, ablasyon, öğrenme eğrisi, kalibrasyon, sızıntı düzeltmesi, dış doğrulama, LOSO ve LeukemiaAttri |
 | **Yöntem** | Akış şeması ve ön işleme, segmentasyon ve öznitelik aşamalarının karşılaştırma figürleri |
 | **Hakkında** | Proje özeti, veri kaynakları, kısıtlar ve kaynakça |
+
+<a id="hazır-örnekler"></a>**Hazır örnekler.** Analiz sayfasında üç grup vardır. Her kartta gerçek cevap, önerilen ayar ve beklenen sonuç
+yazar. Bir örnek seçilince ayarları uygulanır ve bilgi kutusunda gösterilir; ayarlar sonradan elle değiştirilebilir.
+
+| Grup | Örnek | Uygulanan ayar | Sonuç |
+|---|---|---|---|
+| v2: Kaggle (kilitli test) | ALL yayması | v2, otomatik ölçek, tek görüntü | Yüksek risk, ALL (18/18 hücre) |
+| | AML yayması | aynı | Yüksek risk, AML (8/8 hücre) |
+| | Sağlıklı yayma | aynı | Düşük risk (3/4 hücre Healthy, 1 hücre yanlışlıkla AML) |
+| v2 ve v4: Almanya (Münih) | Sağlıklı lenfosit | Münih ölçeği, tek görüntü; model seçilmez | v2: AML (yanlış, P 0,978); v4: Healthy (doğru, P 0,990) |
+| blast_tipi_v1: Pakistan (Hasta modu) | ALL hastası (hasta_08) | v4, LeukemiaAttri 100x, tek hücre kırpımı, Ek analiz | v4 ALL; blast_tipi_v1 ALL (skor 0,665) |
+| | AML hastası (hasta_34) | aynı | v4 AML; blast_tipi_v1 AML (skor 0,278) |
+
+- Örnekler gösterim için, sonucu net olanlardan seçildi. Hiçbir metrikte kullanılmaz ve başarı oranı sayılmaz.
+- Almanya örneğinde "v2 / v4 karşılaştır" butonu iki sonucu yan yana gösterir. v4 bu veri setini eğitimde gördüğü için
+  bu, bağımsız bir başarı ölçüsü değildir. Görüntü: Matek ve ark. 2019, TCIA,
+  [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) (TIFF'ten kayıpsız PNG'ye çevrildi; ayrıntı
+  `app/ornekler/KAYNAK.txt`).
+- LeukemiaAttri lisansı belirsiz olduğu için hasta görüntüleri repoda yoktur. Yerel klasör
+  (`Losemi_Test_Ornekleri/`) yoksa bu grup gizlenir ve "Yerel veri bulunamadı" notu çıkar.
 
 **Hasta modu.** Aynı hastaya ait görüntüler birlikte analiz edilir. Tüm hücreler tek havuzda birleştirilir; hasta
 düzeyi risk skoru tek görüntüdeki tanımın aynısıdır (anormal hücre / toplam hücre, seçili modelin eşikleri). Bu eşikler
@@ -690,6 +710,8 @@ Komut satırında: `python -m src.pipeline --goruntu <yol> --model v4 --olcek la
 │   ├── streamlit_app.py         Streamlit arayüzü (giriş noktası, sayfa gezinmesi)
 │   ├── sayfa_*.py               Analiz, Model Performansı, Yöntem, Hakkında sayfaları
 │   ├── ortak.py                 Önbellekli analiz, PDF, görsel ve tablo yardımcıları, başlık, adım şeridi, kartlar
+│   ├── hazir_ornekler.py        Hazır örnek grupları (gerçek cevap, önerilen ayar, beklenen sonuç)
+│   ├── ornekler/                Münih örnek görüntüsü (Matek ve ark. 2019, TCIA, CC BY 3.0) ve KAYNAK.txt
 │   └── hasta.py                 Hasta modu: görüntüleri birleştirme, deneysel blast tipi, hasta PDF raporu
 ├── data/
 │   ├── raw/                     Ham görüntüler (repoya eklenmez)

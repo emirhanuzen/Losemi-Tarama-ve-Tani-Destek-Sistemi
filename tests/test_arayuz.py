@@ -3,12 +3,12 @@ Streamlit arayüzünün uçtan uca testi (streamlit.testing.v1.AppTest; tarayıc
 
 Kontroller:
 1. Ana uygulama (varsayılan Analiz sayfası) ve dört sayfanın her biri hatasız açılıyor.
-2. Model seçicinin varsayılanı v2. 7 hazır örnek görüntünün hepsi seçilebilen HER modelle (v2, v4) analiz ediliyor:
+2. Model seçicinin varsayılanı v2. Kayıtlı 7 test görüntüsünün hepsi seçilebilen HER modelle (v2, v4) analiz ediliyor:
    - risk seviyesi v2'de outputs/risk/ornek_raporlar_kalibre.csv ile, diğer modellerde aynı görüntünün doğrudan
      src.pipeline.run_pipeline(model_key=...) sonucuyla aynı;
    - sayfada kullanılan model yazıyor; PDF indirme butonu geçerli bir PDF veriyor ve PDF'te model dosyası adı var.
 3. İlk örnekte "Üç yöntemi karşılaştır" anahtarı ve hücre seçimi çalışıyor; adım şeridi tamamlanmış görünüyor.
-4. Hasta modu (her iki modelle; hazır örneklerden çoklu seçim):
+4. Hasta modu (her iki modelle; kayıtlı görüntülerle):
    - hasta özeti (risk seviyesi, toplam hücre) tüm görüntülerin hücreleri birleştirilerek arayüz dışında
      hesaplananla (src.pipeline.run_pipeline + app.hasta.patient_risk) aynı; görüntü başına tablo her görüntü için
      bir satır;
@@ -18,13 +18,14 @@ Kontroller:
    - okunamayan bir görüntü hasta analizini durdurmuyor (hata mesajı + kalan görüntülerle özet).
 5. Bozuk dosya anlaşılır hata mesajı veriyor; hücresiz görüntü uygulamayı çökertmeden uyarı veriyor.
 6. Görünüm: hero metrik kartları outputs/ CSV'lerindeki değerleri gösteriyor; kenar çubuğunda varsayılan model hazır;
-   model kartlarında üç rozet; boş durumda işlem hattı şeridi; hazır örnekler yalnızca kaynağı "bilinmiyor" olan
-   Kaggle görüntüleri; örnek önizlemesine tıklamak analizi başlatıyor.
+   model kartlarında üç rozet; boş durumda işlem hattı şeridi; ek analiz kartı.
 7. Görüntü ölçeği: varsayılan otomatik; üç ana kart, "Elle gir" kartlarda yok ama Gelişmiş ayarlar'da var; hazır ayar
    ve elle giriş pipeline'a geçiyor (sayfada ve PDF'te ölçek kaynağı yazıyor); tek hücre kırpımı ve hasta modu
    çalışıyor; tam eritrositi olmayan görüntüde ölçek uyarısı çıkıyor.
 8. Model yükleme hataları: dosya yok / DLL engeli mesajları; dosyası olmayan model ve takılan yükleme sonsuz bekleme
    yerine açık hata ve "Yeniden dene" ile duruyor.
+9. Hazır örnekler (bölüm 8): üç grup ve bilgileri, seçilince uygulanan ayarlar ve beklenen sonuçlar, v2 / v4
+   karşılaştırması, yerel hasta verisi yokken 3. grubun gizlenmesi.
 
 Çalıştırma (proje kökünden):
     python -m tests.test_arayuz          # hepsi
@@ -202,6 +203,20 @@ def check_default_model() -> list[str]:
     return [] if ok else [f"model seçici: değer {selector.value}, seçenekler {list(selector.options)}"]
 
 
+def example_images() -> pd.DataFrame:
+    """
+    Kayıtlı 7 test görüntüsü (outputs/risk/ornek_secimi_kalibre.csv; reports/ornekler/ PDF'lerinin görüntüleri).
+    Arayüzdeki hazır örneklerden bağımsızdır; analiz ve hasta modunu geniş bir kümeyle sınamak için kullanılır.
+
+    Döndürür:
+        dosya_yolu, etiket, ornek_turu, metin sütunlu tablo (yalnızca kaynağı "bilinmiyor" olanlar).
+    """
+    table = pd.read_csv(ROOT / "outputs" / "risk" / "ornek_secimi_kalibre.csv")
+    table = table[table["kaynak"] == "bilinmiyor"].reset_index(drop=True)
+    table["metin"] = [f"{t} — {Path(p).name}" for t, p in zip(table["ornek_turu"], table["dosya_yolu"])]
+    return table[["dosya_yolu", "etiket", "ornek_turu", "metin"]]
+
+
 def expected_levels(model_key: str, examples: pd.DataFrame) -> dict[str, str]:
     """
     Hazır örneklerin beklenen risk seviyelerini döndürür.
@@ -212,7 +227,7 @@ def expected_levels(model_key: str, examples: pd.DataFrame) -> dict[str, str]:
 
     Parametreler:
         model_key: config.ANALYSIS_MODELS anahtarı.
-        examples: app.ortak.example_images çıktısı.
+        examples: example_images çıktısı.
 
     Döndürür:
         {görüntü dosya adı: risk seviyesi} sözlüğü.
@@ -228,7 +243,7 @@ def expected_levels(model_key: str, examples: pd.DataFrame) -> dict[str, str]:
 
 def check_examples(model_key: str, interactions: bool) -> list[str]:
     """
-    7 hazır örneğin her birini arayüzde seçilen modelle analiz eder; risk seviyesini, gösterilen modeli ve PDF'i
+    7 kayıtlı görüntünün her birini arayüzde seçilen modelle analiz eder; risk seviyesini, gösterilen modeli ve PDF'i
     doğrular.
 
     Parametreler:
@@ -238,7 +253,7 @@ def check_examples(model_key: str, interactions: bool) -> list[str]:
     Döndürür:
         Hata metinleri listesi.
     """
-    from app.ortak import example_images
+    from app.ortak import example_bytes
     from src.config import ANALYSIS_MODELS
 
     spec = ANALYSIS_MODELS[model_key]
@@ -249,8 +264,8 @@ def check_examples(model_key: str, interactions: bool) -> list[str]:
     at.radio(key=MODEL_KEY).set_value(model_key)
     for i, row in examples.iterrows():
         start = time.time()
-        at.selectbox(key="ornek_secimi").set_value(i)
-        at.button(key="analiz_et").click()
+        at.session_state[INPUT_KEY] = {"veri": example_bytes(row["dosya_yolu"]), "ad": Path(row["dosya_yolu"]).name,
+                                       "model": model_key}
         at.run(timeout=TIMEOUT)
         name = Path(row["dosya_yolu"]).name
         found = problems(at)
@@ -388,7 +403,7 @@ def extra_card_state(at) -> tuple[str | None, str | None]:
 
 def check_patient(model_key: str, n_examples: int | None) -> list[str]:
     """
-    Hasta modunu hazır örneklerden çoklu seçimle dener: özet, görüntü tablosu, deneysel bölüm (kapalı / açık) ve PDF.
+    Hasta modunu kayıtlı görüntülerle dener: özet, görüntü tablosu, deneysel bölüm (kapalı / açık) ve PDF.
 
     Parametreler:
         model_key: Sınıflandırıcı.
@@ -398,7 +413,7 @@ def check_patient(model_key: str, n_examples: int | None) -> list[str]:
         Hata metinleri listesi.
     """
     from app.hasta import blast_summary_text
-    from app.ortak import example_images
+    from app.ortak import example_bytes
 
     examples = example_images()
     chosen = list(examples.index[:n_examples] if n_examples else examples.index)
@@ -409,9 +424,8 @@ def check_patient(model_key: str, n_examples: int | None) -> list[str]:
     at = AppTest.from_file(APP, default_timeout=TIMEOUT).run()
     at.radio(key=MODEL_KEY).set_value(model_key)
     at.radio(key=MODE_KEY).set_value(PATIENT_MODE).run()
-    at.radio(key="hasta_kaynak").set_value("Hazır örneklerden seç").run()
-    at.multiselect(key="hasta_ornekler").set_value(chosen).run()
-    at.button(key="hasta_analiz_et").click()
+    at.session_state[PATIENT_KEY] = {"goruntuler": [{"veri": example_bytes(p), "ad": Path(p).name} for p in paths],
+                                     "model": model_key, "etiket": "Hasta 1"}
     at.run(timeout=TIMEOUT)
     found = problems(at)
     off = patient_shown(at)
@@ -458,7 +472,7 @@ def check_patient_bad_image() -> list[str]:
     Döndürür:
         Hata metinleri listesi.
     """
-    from app.ortak import example_bytes, example_images
+    from app.ortak import example_bytes
 
     row = example_images().iloc[0]
     good = {"veri": example_bytes(row["dosya_yolu"]), "ad": Path(row["dosya_yolu"]).name}
@@ -510,13 +524,12 @@ def check_layout() -> list[str]:
     """
     Görünüm öğelerini doğrular: hero metrik kartları (4 kart, değerler outputs/ CSV'leriyle aynı), kenar çubuğu
     sistem durumu (varsayılan model hazır, yeşil nokta), model kartı rozetleri, boş durumdaki işlem hattı şeridi ve
-    hazır örneklerin yalnızca kaynağı "bilinmiyor" olan Kaggle görüntüleri olması; ardından karşılama panelindeki ilk
-    örnek önizlemesine tıklanınca analizin doğrudan başladığını (risk kartı, tamamlanmış şerit) kontrol eder.
+    ek analiz kartı. Hazır örnekler ayrı bölümdedir (check_ready_examples).
 
     Döndürür:
         Hata metinleri listesi.
     """
-    from app.ortak import example_images, fmt_dec, hero_metrics, kaggle_test_f1, patient_level_score
+    from app.ortak import fmt_dec, hero_metrics, kaggle_test_f1, patient_level_score
     from src.config import ANALYSIS_MODELS
 
     errors = []
@@ -549,16 +562,6 @@ def check_layout() -> list[str]:
     if not idle:
         errors.append("boş durumda işlem hattı şeridi yok")
 
-    source = pd.read_csv(ROOT / "outputs" / "risk" / "ornek_secimi_kalibre.csv")
-    kinds = source.set_index("dosya_yolu")["kaynak"]
-    examples = example_images()
-    safe = all(kinds.get(p) == "bilinmiyor" and p.startswith("data/raw/") for p in examples["dosya_yolu"])
-    thumbs = [b for b in at.button if b.key and b.key.startswith("ornek_kart_")]
-    print(f"  hazır örnekler: {len(examples)} görüntü, hepsi Kaggle 'bilinmiyor' kaynaklı: {'OK' if safe else 'HAYIR'}, "
-          f"tıklanabilir önizleme {len(thumbs)}")
-    if not safe or len(thumbs) != len(examples):
-        errors.append(f"hazır örnekler: güvenli {safe}, önizleme {len(thumbs)}/{len(examples)}")
-
     import re
 
     extra = next((b for b in bodies if "class='ek-kart'" in b), "")
@@ -584,15 +587,6 @@ def check_layout() -> list[str]:
     if not (switched and closed):
         errors.append(f"ek analiz kartı tıklaması: açma/geçiş {switched}, kapatma {closed}")
     at.radio(key=MODE_KEY).set_value("Tek görüntü").run()
-
-    at.button(key="ornek_kart_0").click()
-    at.run(timeout=TIMEOUT)
-    level, found = risk_level_shown(at), problems(at)
-    started = level is not None and strip_done(at) and not found
-    print(f"  önizlemeye tıklayınca analiz: {'OK' if started else 'BAŞARISIZ'} (risk {level})"
-          + (f", sorun: {found}" if found else ""))
-    if not started:
-        errors.append(f"önizleme tıklaması analizi başlatmadı (risk {level}, {found})")
     return errors
 
 
@@ -605,7 +599,7 @@ def check_scale() -> list[str]:
     Döndürür:
         Hata metinleri listesi.
     """
-    from app.ortak import example_bytes, example_images
+    from app.ortak import example_bytes
     from src.config import SCALE_WARNING
     from src.pipeline import resolve_scale
 
@@ -654,6 +648,7 @@ def check_scale() -> list[str]:
 
     # Widget yoluyla: hazır örnek + Gelişmiş ayarlar'dan elle giriş (kart seçimini geçersiz kılar)
     at = AppTest.from_file(APP, default_timeout=TIMEOUT).run()
+    at.button(key="ornek_kart_kaggle_all").click().run(timeout=TIMEOUT)
     at.radio(key="olcek_secimi").set_value("munih")
     at.checkbox(key="olcek_elle_acik").check().run(timeout=TIMEOUT)
     at.number_input(key="olcek_elle_px").set_value(12.0).run(timeout=TIMEOUT)
@@ -671,9 +666,11 @@ def check_scale() -> list[str]:
     # Hasta modu: seçim aynı bileşenden geçer
     at.radio(key="olcek_secimi").set_value("la")
     at.radio(key=MODE_KEY).set_value(PATIENT_MODE).run(timeout=TIMEOUT)
-    at.radio(key="hasta_kaynak").set_value("Hazır örneklerden seç").run(timeout=TIMEOUT)
-    at.multiselect(key="hasta_ornekler").set_value(list(example_images().index[:2])).run(timeout=TIMEOUT)
-    at.button(key="hasta_analiz_et").click().run(timeout=TIMEOUT)
+    at.session_state[PATIENT_KEY] = {"goruntuler": [{"veri": example_bytes(p), "ad": Path(p).name}
+                                                    for p in example_images()["dosya_yolu"][:2]], "model": "v2",
+                                     "etiket": "Deneme", "olcek": {"scale": at.radio(key="olcek_secimi").value,
+                                                                   "manual_diameter": None, "single_cell": False}}
+    at.run(timeout=TIMEOUT)
     pdf = pdf_from_button(at, PATIENT_PDF_LABEL)
     check("hasta modu", "30,0 px (kaynak: hazır ayar" in note(at) and pdf is not None
           and b"olcek: la 30.0 px" in pdf and not problems(at), f"{note(at)} {problems(at)}")
@@ -688,6 +685,129 @@ def check_scale() -> list[str]:
         check("geçersiz elle değer", False, "hata verilmedi")
     except ValueError:
         check("geçersiz elle değer", True)
+    return errors
+
+
+def dominant_shown(at: AppTest) -> str:
+    """Yorum kartındaki "Baskın lösemi tipi" satırı (yoksa boş)."""
+    return next((m.value for m in at.markdown if m.value.startswith("**Baskın lösemi tipi")), "")
+
+
+def settings_shown(at: AppTest) -> tuple:
+    """Widget'lardaki (model, mod hasta mı, ölçek, kırpım, elle giriş, ek analiz) durumu."""
+    return (at.radio(key=MODEL_KEY).value, at.radio(key=MODE_KEY).value == PATIENT_MODE,
+            at.radio(key="olcek_secimi").value, at.toggle(key="olcek_tek_hucre").value,
+            at.checkbox(key="olcek_elle_acik").value, extra_card_state(at)[0] == "evet")
+
+
+def check_ready_examples() -> list[str]:
+    """
+    Hazır örnek gruplarını sınar: üç bilgi satırı; seçilince uygulanan ayarlar, bilgi kutusu ve beklenen sonuç; ayarın
+    sonradan elle değiştirilebilmesi; Münih örneğinde önce v2, sonra v4 ve yan yana karşılaştırma; yerel klasör yokken
+    Pakistan grubunun gizlenmesi. Yerel hasta verisi olmayan bilgisayarda hasta örnekleri atlanır (yazdırılır).
+
+    Döndürür:
+        Hata metinleri listesi.
+    """
+    import app.hazir_ornekler as ready
+
+    errors = []
+
+    def check(name: str, ok: bool, detail: str = "") -> None:
+        """Tek bir koşulu yazdırır; sağlanmıyorsa hata listesine ekler."""
+        print(f"  {name}: {'OK' if ok else 'BAŞARISIZ'}" + (f" ({detail})" if detail else ""))
+        if not ok:
+            errors.append(f"hazır örnek, {name}: {detail}")
+
+    def cards(at: AppTest) -> set[str]:
+        """Sayfadaki örnek kartlarının anahtarları."""
+        return {b.key.removeprefix("ornek_kart_") for b in at.button if b.key and b.key.startswith("ornek_kart_")}
+
+    def expect(at: AppTest, key: str, model_key: str) -> None:
+        """Gösterilen risk seviyesi ve baskın tipin örnekte yazan beklenen sonuçla aynı olduğunu sınar."""
+        level, kind = ready.EXAMPLES[key]["beklenen"][model_key]
+        shown, text = risk_level_shown(at), dominant_shown(at)
+        ok = shown == level and (kind == "—" or kind in text.split(":**", 1)[-1]) and strip_done(at) and not problems(at)
+        check(f"{key}, {model_key} sonucu", ok, f"risk {shown}, {text} {problems(at) or ''}")
+
+    kinds = pd.read_csv(ROOT / "outputs" / "risk" / "ornek_secimi_kalibre.csv").set_index("dosya_yolu")["kaynak"]
+    split = pd.read_csv(ROOT / "outputs" / "external" / "munich_bolum.csv").set_index("id")["bolum"]
+    kaggle = [ex["yol"] for ex in ready.EXAMPLES.values() if ex["grup"] == "kaggle"]
+    check("kaynaklar", all(kinds[p] == "bilinmiyor" for p in kaggle) and split["LYT/LYT_3721.tiff"] == "test"
+          and (ROOT / "app" / "ornekler" / "KAYNAK.txt").exists(), "Kaggle 'bilinmiyor', Münih TEST, atıf dosyası")
+
+    local = bool(ready.group_examples("pakistan"))
+    at = AppTest.from_file(APP, default_timeout=TIMEOUT).run()
+    visible = {k for k, ex in ready.EXAMPLES.items() if ex["grup"] != "pakistan" or local}
+    facts = [b for b in html_bodies(at) if "class='ornek-bilgi'" in b]
+    page = " ".join(html_bodies(at))
+    check("gruplar ve bilgiler", cards(at) == visible and len(facts) == len(visible)
+          and all(x in f for f in facts for x in ("Gerçek cevap", "Önerilen ayar", "Beklenen sonuç"))
+          and ready.MUNICH_CREDIT in page and not problems(at), f"{len(facts)} kart, yerel hasta verisi {local}")
+
+    # Önce ayarları bozup örneğin hepsini geri aldığını sına
+    at.radio(key=MODEL_KEY).set_value("v4")
+    at.toggle(key="olcek_tek_hucre").set_value(True)
+    at.checkbox(key="olcek_elle_acik").check().run(timeout=TIMEOUT)
+    for key in ("kaggle_all", "kaggle_aml", "kaggle_healthy"):
+        at.button(key=f"ornek_kart_{key}").click().run(timeout=TIMEOUT)
+        box = [i.value for i in at.info if i.value.startswith("Bu örnek için uygulanan ayarlar")]
+        check(f"{key} ayarları", settings_shown(at) == ("v2", False, "oto", False, False, False)
+              and any("v2 · Otomatik ölçek · Tek görüntü" in b and "sonradan" not in b for b in box),
+              f"{settings_shown(at)} {box}")
+        expect(at, key, "v2")
+    at.radio(key="olcek_secimi").set_value("la").run(timeout=TIMEOUT)
+    check("ayar elle değişir", at.radio(key="olcek_secimi").value == "la" and not problems(at)
+          and any("Ayarları sonradan değiştirdiniz" in i.value for i in at.info))
+
+    # Münih: model seçilmez, analiz kullanıcıya bırakılır
+    at.radio(key=MODEL_KEY).set_value("v2")
+    at.button(key="ornek_kart_munih_lenfosit").click().run(timeout=TIMEOUT)
+    check("Münih ayarları", settings_shown(at) == ("v2", False, "munih", False, False, False)
+          and risk_level_shown(at) is None and any(m.value.startswith("Önce v2 ile analiz edin, sonra v4 kartına geçip")
+                                                   for m in at.markdown), str(settings_shown(at)))
+    for model_key in ("v2", "v4"):
+        at.radio(key=MODEL_KEY).set_value(model_key).run(timeout=TIMEOUT)
+        at.button(key="analiz_et").click().run(timeout=TIMEOUT)
+        expect(at, "munih_lenfosit", model_key)
+    at.button(key="ornek_kart_munih_lenfosit").click().run(timeout=TIMEOUT)
+    check("Münih seçimi modeli değiştirmez", at.radio(key=MODEL_KEY).value == "v4")
+    at.button(key="ornek_karsilastir_dugme").click().run(timeout=TIMEOUT)
+    levels = [m.value.split("data-risk='", 1)[1].split("'", 1)[0] for m in at.markdown if "data-risk='" in m.value]
+    cells = [m.value for m in at.markdown if m.value.startswith("Hücre 1:")]
+    check("v2 / v4 karşılaştır", levels == ["Yüksek", "Düşük"] and len(cells) == 2 and "**AML**" in cells[0]
+          and "**Healthy**" in cells[1] and not problems(at), f"{levels} {cells} {problems(at) or ''}")
+
+    if local:
+        for key in ("hasta_all", "hasta_aml"):
+            at.button(key=f"ornek_kart_{key}").click().run(timeout=TIMEOUT)
+            box = " ".join(i.value for i in at.info)
+            check(f"{key} ayarları", settings_shown(at) == ("v4", True, "la", True, False, True)
+                  and "Tek hücre kırpımı · Hasta modu · Ek analiz" in box, str(settings_shown(at)))
+            level, kind = ready.EXAMPLES[key]["beklenen"]["v4"]
+            blast = next((m.value for m in at.markdown if m.value.startswith("Sonuç: **")), "")
+            check(f"{key} sonucu", risk_level_shown(at) == level and kind in dominant_shown(at).split(":**", 1)[-1]
+                  and blast.startswith(f"Sonuç: **{ready.EXAMPLES[key]['blast']} ") and not problems(at)
+                  and pdf_from_button(at, PATIENT_PDF_LABEL) is not None,
+                  f"risk {risk_level_shown(at)}, {dominant_shown(at)}, {blast} {problems(at) or ''}")
+        at.button(key="ornek_kart_kaggle_all").click().run(timeout=TIMEOUT)
+        check("hastadan Kaggle'a dönüş", settings_shown(at) == ("v2", False, "oto", False, False, False)
+              and not problems(at), str(settings_shown(at)))
+    else:
+        print("  hasta örnekleri: ATLANDI (yerel veri yok)")
+
+    original = ready.LOCAL_PATIENT_DIR
+    try:
+        ready.LOCAL_PATIENT_DIR = ROOT / "olmayan_klasor"
+        at = AppTest.from_file(APP, default_timeout=TIMEOUT).run()
+        for mode in ("Tek görüntü", PATIENT_MODE):
+            at.radio(key=MODE_KEY).set_value(mode).run(timeout=TIMEOUT)
+            hidden = (not any(k.startswith("hasta_") for k in cards(at)) and len(cards(at)) == 4
+                      and ready.GROUPS["pakistan"]["ad"] not in " ".join(html_bodies(at))
+                      and any("Yerel veri bulunamadı" in c.value for c in at.caption) and not problems(at))
+            check(f"yerel veri yokken 3. grup gizli ({mode})", hidden, str(sorted(cards(at))))
+    finally:
+        ready.LOCAL_PATIENT_DIR = original
     return errors
 
 
@@ -755,7 +875,7 @@ def check_model_load_errors() -> list[str]:
 
 
 def check_all_examples() -> list[str]:
-    """Model seçiciyi ve 7 hazır örneği seçilebilen her modelle dener; hata metinlerini döndürür."""
+    """Model seçiciyi ve kayıtlı 7 görüntüyü seçilebilen her modelle dener; hata metinlerini döndürür."""
     from src.config import ANALYSIS_MODELS
 
     errors = check_default_model()
@@ -772,12 +892,13 @@ def check_patients() -> list[str]:
 
 SECTIONS = {
     "1": ("Sayfalar", check_pages),
-    "2": ("Model seçici ve hazır örnekler", check_all_examples),
+    "2": ("Model seçici ve 7 kayıtlı görüntü", check_all_examples),
     "3": ("Hasta modu", check_patients),
     "4": ("Hatalı girdiler", check_bad_inputs),
     "5": ("Görünüm öğeleri", check_layout),
     "6": ("Görüntü ölçeği", check_scale),
     "7": ("Model yükleme hataları", check_model_load_errors),
+    "8": ("Hazır örnekler", check_ready_examples),
 }
 
 
