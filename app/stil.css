@@ -144,41 +144,51 @@ h2, h3 { letter-spacing: -0.015em; }
    tuşlarıyla seçilir); odak halkası kartın üstünde gösterilir. */
 .st-key-model_secimi div[role="radiogroup"],
 .st-key-goruntu_kaynagi div[role="radiogroup"],
-.st-key-hasta_kaynak div[role="radiogroup"] { display: grid; gap: 0.9rem; width: 100%; }
+.st-key-hasta_kaynak div[role="radiogroup"],
+.st-key-olcek_secimi div[role="radiogroup"] { display: grid; gap: 0.9rem; width: 100%; }
 .st-key-model_secimi div[role="radiogroup"] { grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); }
 .st-key-goruntu_kaynagi div[role="radiogroup"],
-.st-key-hasta_kaynak div[role="radiogroup"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.st-key-hasta_kaynak div[role="radiogroup"],
+.st-key-olcek_secimi div[role="radiogroup"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .st-key-model_secimi div[role="radiogroup"] > div,
 .st-key-goruntu_kaynagi div[role="radiogroup"] > div,
-.st-key-hasta_kaynak div[role="radiogroup"] > div {
+.st-key-hasta_kaynak div[role="radiogroup"] > div,
+.st-key-olcek_secimi div[role="radiogroup"] > div {
   position: relative; cursor: pointer; align-self: stretch;
   border: 1px solid var(--cizgi-koyu); border-radius: 16px; background: #ffffff;
   padding: 0.85rem 2.6rem 0.85rem 1.05rem; margin: 0; width: 100%; align-items: flex-start; box-shadow: var(--golge);
   transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
 }
+.st-key-olcek_secimi div[role="radiogroup"] { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
 /* Radyo dairesini gizle (etiketin içindeki ilk blok); etiket metni sola yaslanır */
 .st-key-model_secimi [data-testid="stRadioOption"] > div > div:first-child,
 .st-key-goruntu_kaynagi [data-testid="stRadioOption"] > div > div:first-child,
-.st-key-hasta_kaynak [data-testid="stRadioOption"] > div > div:first-child { display: none; }
+.st-key-hasta_kaynak [data-testid="stRadioOption"] > div > div:first-child,
+.st-key-olcek_secimi [data-testid="stRadioOption"] > div > div:first-child { display: none; }
 .st-key-model_secimi [data-testid="stRadioCaption"],
 .st-key-goruntu_kaynagi [data-testid="stRadioCaption"],
-.st-key-hasta_kaynak [data-testid="stRadioCaption"] { padding-left: 0; }
+.st-key-hasta_kaynak [data-testid="stRadioCaption"],
+.st-key-olcek_secimi [data-testid="stRadioCaption"] { padding-left: 0; }
 /* Etiketin tıklama alanı kartın tamamını kaplar */
 .st-key-model_secimi [data-testid="stRadioOption"]::after,
 .st-key-goruntu_kaynagi [data-testid="stRadioOption"]::after,
-.st-key-hasta_kaynak [data-testid="stRadioOption"]::after { content: ""; position: absolute; inset: 0; z-index: 1; cursor: pointer; }
+.st-key-hasta_kaynak [data-testid="stRadioOption"]::after,
+.st-key-olcek_secimi [data-testid="stRadioOption"]::after { content: ""; position: absolute; inset: 0; z-index: 1; cursor: pointer; }
 .st-key-model_secimi div[role="radiogroup"] > div:hover,
 .st-key-goruntu_kaynagi div[role="radiogroup"] > div:hover,
-.st-key-hasta_kaynak div[role="radiogroup"] > div:hover { border-color: var(--ana); box-shadow: var(--golge-hover); }
+.st-key-hasta_kaynak div[role="radiogroup"] > div:hover,
+.st-key-olcek_secimi div[role="radiogroup"] > div:hover { border-color: var(--ana); box-shadow: var(--golge-hover); }
 /* Seçili kart: mavi kenarlık (#1a6fd6), çok açık mavi zemin, sağ üstte mavi onay rozeti */
 .st-key-model_secimi div[role="radiogroup"] > div[data-selected="true"],
 .st-key-goruntu_kaynagi div[role="radiogroup"] > div[data-selected="true"],
-.st-key-hasta_kaynak div[role="radiogroup"] > div[data-selected="true"] {
+.st-key-hasta_kaynak div[role="radiogroup"] > div[data-selected="true"],
+.st-key-olcek_secimi div[role="radiogroup"] > div[data-selected="true"] {
   border-color: var(--ana); background: var(--ana-acik); box-shadow: inset 0 0 0 1px var(--ana), var(--golge-mavi);
 }
 .st-key-model_secimi div[role="radiogroup"] > div[data-selected="true"]::after,
 .st-key-goruntu_kaynagi div[role="radiogroup"] > div[data-selected="true"]::after,
-.st-key-hasta_kaynak div[role="radiogroup"] > div[data-selected="true"]::after {
+.st-key-hasta_kaynak div[role="radiogroup"] > div[data-selected="true"]::after,
+.st-key-olcek_secimi div[role="radiogroup"] > div[data-selected="true"]::after {
   content: "✓"; position: absolute; top: 0.7rem; right: 0.75rem; width: 1.35rem; height: 1.35rem; border-radius: 50%;
   background: var(--ana); color: #ffffff; font-size: 0.78rem; font-weight: 800; line-height: 1.35rem; text-align: center;
   box-shadow: 0 3px 8px rgba(26, 111, 214, 0.35);
@@ -186,10 +196,12 @@ h2, h3 { letter-spacing: -0.015em; }
 /* Klavye odağı */
 .st-key-model_secimi div[role="radiogroup"] > div:has(input:focus-visible),
 .st-key-goruntu_kaynagi div[role="radiogroup"] > div:has(input:focus-visible),
-.st-key-hasta_kaynak div[role="radiogroup"] > div:has(input:focus-visible) { outline: 3px solid rgba(26, 111, 214, 0.45); outline-offset: 2px; }
+.st-key-hasta_kaynak div[role="radiogroup"] > div:has(input:focus-visible),
+.st-key-olcek_secimi div[role="radiogroup"] > div:has(input:focus-visible) { outline: 3px solid rgba(26, 111, 214, 0.45); outline-offset: 2px; }
 .st-key-model_secimi div[role="radiogroup"] label p { font-family: var(--baslik-font); font-weight: 700; font-size: 1rem; }
 .st-key-goruntu_kaynagi div[role="radiogroup"] label p,
-.st-key-hasta_kaynak div[role="radiogroup"] label p { font-family: var(--baslik-font); font-weight: 700; }
+.st-key-hasta_kaynak div[role="radiogroup"] label p,
+.st-key-olcek_secimi div[role="radiogroup"] label p { font-family: var(--baslik-font); font-weight: 700; }
 .st-key-model_secimi [data-testid="stCaptionContainer"] p { font-family: "Lato", sans-serif; font-weight: 400; line-height: 1.9; }
 
 /* ---- Ek analiz kartı (blast_tipi_v1): v2/v4'ün alternatifi değil, hasta modunda eklenen analiz ----
@@ -449,7 +461,8 @@ h2, h3 { letter-spacing: -0.015em; }
 [data-testid="stDataFrame"] { background: #ffffff; border-radius: 12px; }
 [data-testid="stAlert"] { border-radius: 14px; }
 
-.st-key-model_secimi, .st-key-goruntu_kaynagi, .st-key-hasta_kaynak { width: 100% !important; }
+.st-key-model_secimi, .st-key-goruntu_kaynagi, .st-key-hasta_kaynak,
+.st-key-olcek_secimi { width: 100% !important; }
 
 /* Rozet yazısı Figtree: Lato'nun 600 kalınlığı yok (400'e düşüp ince ve soluk görünür), Figtree 600 yüklü */
 .stMarkdownBadge { font-family: var(--baslik-font) !important; }

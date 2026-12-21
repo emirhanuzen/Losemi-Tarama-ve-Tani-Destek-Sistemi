@@ -113,7 +113,7 @@ def dominant_type(cells: pd.DataFrame) -> tuple[str, float]:
     return winner, float(counts[winner] / len(abnormal))
 
 
-def confidence_flags(n_cells: int, fallback: bool, edge_fraction: float) -> list[str]:
+def confidence_flags(n_cells: int, fallback: bool, edge_fraction: float, scale_warning: str | None = None) -> list[str]:
     """
     Düşük güven nedenlerini listeler (boş liste = güven normal).
 
@@ -121,13 +121,14 @@ def confidence_flags(n_cells: int, fallback: bool, edge_fraction: float) -> list
         n_cells: Hücre sayısı.
         fallback: Otsu geri dönüşü kullanıldı mı.
         edge_fraction: Kenara değen hücrelerin oranı.
+        scale_warning: Ölçek tahmini güvenilmezse uyarı cümlesi (config.SCALE_WARNING); None = sorun yok.
 
     Döndürür:
         Türkçe neden cümleleri listesi.
     """
-    reasons = []
+    reasons = [scale_warning] if scale_warning else []
     if n_cells == 0:
-        return ["Görüntüde hiç hücre çekirdeği bulunamadı."]
+        return ["Görüntüde hiç hücre çekirdeği bulunamadı.", *reasons]
     if n_cells < LOW_CONFIDENCE_MIN_CELLS:
         reasons.append(f"Yalnızca {n_cells} hücre bulundu (en az {LOW_CONFIDENCE_MIN_CELLS} gerekir); "
                        "tek bir hücre hatası skoru büyük ölçüde değiştirir.")
@@ -141,7 +142,7 @@ def confidence_flags(n_cells: int, fallback: bool, edge_fraction: float) -> list
 
 
 def compute_risk(cells: pd.DataFrame, method: str = SEGMENTATION_METHOD, fallback: bool = False,
-                 thresholds: tuple = RISK_THRESHOLDS) -> dict:
+                 thresholds: tuple = RISK_THRESHOLDS, scale_warning: str | None = None) -> dict:
     """
     Bir görüntünün hücre tahminlerinden risk skorunu, seviyesini, baskın tipi ve güven durumunu hesaplar.
 
@@ -150,6 +151,7 @@ def compute_risk(cells: pd.DataFrame, method: str = SEGMENTATION_METHOD, fallbac
         method: Kullanılan segmentasyon yöntemi.
         fallback: Geri dönüş (Otsu) kullanıldı mı.
         thresholds: Risk seviyesi eşikleri.
+        scale_warning: Ölçek tahmini güvenilmezse uyarı cümlesi; güven nedenlerine eklenir, skoru değiştirmez.
 
     Döndürür:
         {toplam_hucre, hucre_sayilari {sınıf: sayı}, anormal_hucre, anormal_oran (risk skoru),
@@ -171,7 +173,7 @@ def compute_risk(cells: pd.DataFrame, method: str = SEGMENTATION_METHOD, fallbac
     soft_dom = NO_DOMINANT if p_all + p_aml == 0 else ("ALL" if p_all >= p_aml else "AML")
     soft_share = max(p_all, p_aml) / (p_all + p_aml) if p_all + p_aml > 0 else float("nan")
     edge_fraction = float(cells["kenara_degiyor"].astype(bool).mean()) if len(cells) else 0.0
-    reasons = confidence_flags(n, fallback, edge_fraction)
+    reasons = confidence_flags(n, fallback, edge_fraction, scale_warning)
     level = risk_level(hard, thresholds)
     show = level in DOMINANT_LEVELS   # Düşük / Değerlendirilemedi / eşiksiz: baskın tip gösterilmez
     return {
@@ -471,6 +473,42 @@ def model_paragraph(identity: dict, styles: dict) -> Paragraph:
                      styles["metin"])
 
 
+def scale_text(seg: dict) -> str:
+    """
+    Kullanılan görüntü ölçeğinin ve kaynağının tek satırlık metni (PDF ve arayüz ortak).
+
+    Parametreler:
+        seg: run_pipeline "segmentasyon" sözlüğü (olcek, eritrosit_capi_dogal, olcek_guvenilir).
+
+    Döndürür:
+        Ör. "eritrosit çapı 30,0 px (kaynak: hazır ayar, LeukemiaAttri 100x (Pakistan))".
+    """
+    scale = seg["olcek"]
+    source = scale["kaynak"]
+    if source == "otomatik":
+        source += (", görüntüdeki eritrositlerden" if seg["eritrosit_tahmini_guvenilir"]
+                   else ", görüntü tipi yedek değeri") + ("" if seg["olcek_guvenilir"] else "; güvenilir değil")
+    elif source == "hazır ayar":
+        source += f", {scale['ad']}"
+    return (f"eritrosit çapı {fmt_num(seg['eritrosit_capi_dogal'], 1)} px (kaynak: {source})"
+            + ("; tek hücre kırpımı" if seg["tek_hucre"] else ""))
+
+
+def scale_keyword(seg: dict) -> str:
+    """
+    PDF anahtar kelimelerine yazılan ölçek kaydı (yalnızca ASCII; dosyada düz metin olarak okunabilsin).
+
+    Parametreler:
+        seg: run_pipeline "segmentasyon" sözlüğü.
+
+    Döndürür:
+        Ör. "olcek: la 30.0 px tek_hucre"; otomatikte çap yazılmaz ("olcek: oto").
+    """
+    scale = seg["olcek"]
+    value = "" if scale["cap"] is None else f" {scale['cap']:.1f} px"
+    return f"olcek: {scale['anahtar']}{value}" + (" tek_hucre" if seg["tek_hucre"] else "")
+
+
 def pipeline_summary(result: dict, model: dict, styles: dict) -> list:
     """
     Pipeline ve model bilgisi bölümünü oluşturur.
@@ -494,9 +532,9 @@ def pipeline_summary(result: dict, model: dict, styles: dict) -> list:
     steps = [
         "Ön işleme: 256×256 kenar doldurmalı boyutlandırma → dolgu maskesi → arka plan tabanlı renk "
         "normalizasyonu (Reinhard) → Lab b* kanalı (ters) → 5×5 medyan → CLAHE (clip 1,0; 64 px karo).",
-        f"Segmentasyon: {used}. Tahmini eritrosit çapı {fmt_num(seg['eritrosit_capi'], 1)} px "
-        f"({'görüntüden' if seg['eritrosit_tahmini_guvenilir'] else 'görüntü tipi yedeği'}, tip: "
-        f"{'yayma' if seg['tip'] == 'yayma' else 'yakın çekim'}); boyut parametreleri bu çapa oranlı.",
+        f"Görüntü ölçeği: {scale_text(seg)}. 256 px çalışma görüntüsünde {fmt_num(seg['eritrosit_capi'], 1)} px.",
+        f"Segmentasyon: {used} (görüntü tipi: {'yayma' if seg['tip'] == 'yayma' else 'yakın çekim'}); boyut "
+        "parametreleri eritrosit çapına oranlı.",
         f"Öznitelik çıkarma: {n_feat} öznitelik ({groups}), eritrosit çapı 10 px referans ölçeğinde.",
         f"Sınıflandırma: {model['model']}, model {identity['ad']} ({identity['dosya']}); hücre başına "
         "ALL / AML / Healthy olasılıkları.",
@@ -600,6 +638,6 @@ def generate_pdf_report(result: dict, output_path: str | Path | None = None) -> 
     doc = SimpleDocTemplate(str(output_path), pagesize=A4, leftMargin=1.5 * cm, rightMargin=1.5 * cm,
                             topMargin=1.4 * cm, bottomMargin=1.6 * cm, title="Lösemi Tarama Raporu",
                             author="Lösemi Tarama ve Tanı Destek Sistemi", subject=name,
-                            keywords=f"model: {identity['dosya']}")
+                            keywords=f"model: {identity['dosya']}; {scale_keyword(result['segmentasyon'])}")
     doc.build(story, onFirstPage=page_footer, onLaterPages=page_footer)
     return output_path

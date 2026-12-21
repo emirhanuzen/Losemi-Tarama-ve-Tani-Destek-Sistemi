@@ -37,9 +37,12 @@ from src.config import (
     OPENING_RADIUS_RATIO,
     RANDOM_STATE,
     RBC_FALLBACK_DIAMETER,
+    RBC_COMPLETE_TOLERANCE,
+    RBC_MIN_COMPLETE,
     RBC_MIN_COMPONENTS,
     RBC_MIN_COVERAGE,
     RBC_MIN_INSCRIBED_RADIUS,
+    RBC_PLAUSIBLE_RANGE,
     SEGMENTATION_METHOD,
     SEGMENTATION_METHODS,
     TARGET_LAB_BACKGROUND,
@@ -100,7 +103,9 @@ def estimate_rbc_diameter(image: np.ndarray, valid: np.ndarray) -> dict:
 
     Döndürür:
         cap (float, güvenilmezse NaN), bilesen_sayisi, kapsama (eritrosit alan oranı),
-        guvenilir (bool), maske (eritrosit maskesi) sözlüğü.
+        guvenilir (bool; çapın kullanılıp kullanılmayacağını belirler), maske (eritrosit maskesi),
+        tam_sayisi (kenara değmeyen, tahmine yakın boyda eritrosit), olcek_guvenilir (bool; daha sıkı ölçüt, yalnızca
+        güven bayrağı için: scale_reliable) sözlüğü.
     """
     mask = rbc_mask(image, valid)
     coverage = float(mask[valid].mean()) if valid.any() else 0.0
@@ -108,7 +113,8 @@ def estimate_rbc_diameter(image: np.ndarray, valid: np.ndarray) -> dict:
     src[~valid] = 1  # Dolgu ve görüntü sınırı mesafe dönüşümünde "sıfır" (arka plan) sayılmasın
     dist = cv2.distanceTransform(np.pad(src, 1, constant_values=1), cv2.DIST_L2, 5)[1:-1, 1:-1]
     n, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
-    result = {"cap": np.nan, "bilesen_sayisi": 0, "kapsama": coverage, "guvenilir": False, "maske": mask}
+    result = {"cap": np.nan, "bilesen_sayisi": 0, "kapsama": coverage, "guvenilir": False, "maske": mask,
+              "tam_sayisi": 0, "olcek_guvenilir": False}
     if n <= 1:
         return result
     radii = ndi.maximum(dist, labels, index=np.arange(1, n))
@@ -121,7 +127,47 @@ def estimate_rbc_diameter(image: np.ndarray, valid: np.ndarray) -> dict:
     cumulative = np.cumsum(weights[order]) / weights.sum()
     result["cap"] = float(diameters[order][np.searchsorted(cumulative, 0.5)])
     result["guvenilir"] = True
+    result["tam_sayisi"] = count_complete(labels, 2 * radii, valid, result["cap"])
+    result["olcek_guvenilir"] = scale_reliable(result["cap"], result["tam_sayisi"])
     return result
+
+
+def count_complete(labels: np.ndarray, diameters: np.ndarray, valid: np.ndarray, diameter: float) -> int:
+    """
+    Tam görünen eritrositleri sayar: görüntü kenarına veya dolguya değmeyen, iç teğet çapı tahmine
+    ±RBC_COMPLETE_TOLERANCE yakın bileşenler.
+
+    Parametreler:
+        labels: Eritrosit maskesinin etiketleri (0 = zemin).
+        diameters: Etiket 1..n için iç teğet çember çapları.
+        valid: Geçerli piksel maskesi.
+        diameter: Tahmin edilen eritrosit çapı (px).
+
+    Döndürür:
+        Tam eritrosit sayısı.
+    """
+    edge = ~valid
+    edge[[0, -1], :] = True
+    edge[:, [0, -1]] = True
+    # Sınıra komşu pikseller (3x3 genişletme = 1 px temas; extract_cells ile aynı)
+    touching = cv2.dilate(edge.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+    inside = ~np.isin(np.arange(1, len(diameters) + 1), np.unique(labels[touching]))
+    return int((inside & (np.abs(diameters / diameter - 1) <= RBC_COMPLETE_TOLERANCE)).sum())
+
+
+def scale_reliable(diameter: float, n_complete: int) -> bool:
+    """
+    Otomatik ölçek tahmininin güven kararı (gerekçe ve sınırlar: config.RBC_MIN_COMPLETE).
+
+    Parametreler:
+        diameter: Tahmin edilen eritrosit çapı (px, 256 px uzayı).
+        n_complete: Tam eritrosit sayısı.
+
+    Döndürür:
+        True ise tahmin güvenilir.
+    """
+    low, high = RBC_PLAUSIBLE_RANGE
+    return bool(n_complete >= RBC_MIN_COMPLETE and low <= diameter <= high)
 
 
 def resolve_rbc_diameter(estimate: dict, image_type: str) -> float:

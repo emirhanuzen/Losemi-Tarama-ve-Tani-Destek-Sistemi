@@ -207,6 +207,16 @@ RBC_MIN_COVERAGE = 0.05
 # Güvenilmez tahminde görüntü tipinin tipik çapı: 832 farklı grubun güvenilir tahminlerinin
 # medyanı (yayma %92, yakın çekim %94 güvenilir). python -m src.segmentation_analysis yeniden hesaplar.
 RBC_FALLBACK_DIAMETER = {"yayma": 10.0, "yakin_cekim": 62.0}
+# Ölçek güveni (yalnızca güven bayrağı ve uyarı; kullanılan çapı DEĞİŞTİRMEZ, böylece eğitim ve kilitli test
+# öznitelikleri aynı kalır). Güvenilir sayılmak için:
+# - En az 3 TAM eritrosit: görüntü kenarına / dolguya değmeyen ve iç teğet çapı tahminin ±%40'ı içinde olan bileşen
+#   (±%40: eritrosit boyu değişkenliği ~±%20-30 + piksel ölçüm hatası). Geliştirme setindeki yaymaların %98'i geçer;
+#   LA TRAIN'den kesilen 377 tek hücre kırpımının yalnızca %2'si (bu kırpımlarda tahminin ancak %59'u gerçeğe ±%30 yakın).
+# - Çap 6-85 px (256 px uzayı): geliştirme setindeki en küçük güvenilir tahmin 6.4 px; 85 px ≈ 256/3, daha büyük
+#   eritrositten üçü yan yana sığmaz.
+RBC_MIN_COMPLETE = 3
+RBC_COMPLETE_TOLERANCE = 0.4
+RBC_PLAUSIBLE_RANGE = (6.0, 85.0)
 
 # Ortak son işlem (üç yöntemde aynı):
 # - Açma çekirdeği yarıçapı = 0.1 × eritrosit çapı (yayma 1 px, yakın çekim 6 px): çekirdekler
@@ -651,6 +661,30 @@ BLAST_V2_ELLIPSE = 1.0
 BLAST_V2_WINDOW_DEG = 90
 BLAST_V2_TOLERANCE = 0.10
 PATIENT_MODEL_FILE = "blast_tipi_v1"
+
+# ---------------------------------------------------------------------------
+# Görüntü ölçeği seçeneği (src.scale) ve tek hücre kırpımı (src.single_cell)
+# ---------------------------------------------------------------------------
+# Tek hücre kırpımında çalışma ölçeği: eritrosit çapı 12 px. LeukemiaAttri TRAIN görüntülerinin 256 px uzayındaki
+# eritrosit çapı medyanı (data/processed/leukemiaattri/la_goruntu.csv, bolum = train, güvenilir 1283 tahmin); v4'ün LA
+# hücreleri bu ölçekte segmente edildi.
+CROP_RBC_PX = 12.0
+# Hazır ölçekler: eritrosit çapı ORİJİNAL görüntünün pikselinde (yüklenen dosya küçültülmemişse geçerlidir).
+# - "la" 30 px: LeukemiaAttri TRAIN medyanı 12.0 px (256 px uzayı; data/processed/leukemiaattri/la_goruntu.csv,
+#   bolum = train) × 640 / 256 = 30 px = BLAST_LA_NATIVE_RBC_PX. LA TEST görüntüleri medyana katılmaz.
+# - "munih" 96 px: Münih AYAR bölümünün (LYT, MYO, NGS; 120'şer görüntü) medyanı 61.3 px (256 px uzayı;
+#   outputs/external/olcek_eritrosit_capi.csv: 61.51 / 61.12 / 61.35) × 400 / 256 = 96 px. Münih TEST kullanılmadı.
+SCALE_AUTO, SCALE_MANUAL = "oto", "elle"
+SCALE_OPTIONS = {
+    SCALE_AUTO: {"ad": "Otomatik (eritrositlerden tahmin)", "kaynak": "otomatik", "cap": None},
+    "la": {"ad": "LeukemiaAttri 100x (Pakistan)", "kaynak": "hazır ayar", "cap": BLAST_LA_NATIVE_RBC_PX},
+    "munih": {"ad": "Münih (Almanya)", "kaynak": "hazır ayar", "cap": 96.0},
+    SCALE_MANUAL: {"ad": "Elle gir", "kaynak": "elle", "cap": None},
+}
+# Elle girişte kabul edilen aralık (px): 5 px'in altında çekirdek yapısı çözülemez; üst sınır yazım hatasını yakalar
+# (100x objektifte bilinen en büyük değer ALL-IDB'de ~71, Münih'te ~96 px).
+SCALE_MANUAL_RANGE = (5.0, 400.0)
+SCALE_WARNING = ("Ölçek tahmin edilemedi, Görüntü ölçeği seçeneğinden hazır ayar veya elle değer girin.")
 
 ANALYSIS_MODELS = {
     "v2": {

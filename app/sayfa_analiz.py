@@ -30,6 +30,7 @@ from app.hasta import (
 )
 from app.ortak import (
     COMPARE_CONTOUR_COLOR,
+    DEFAULT_SCALE,
     DISCLAIMER,
     GROUP_NAMES,
     PIPELINE_STEPS,
@@ -58,15 +59,27 @@ from app.ortak import (
     patient_pdf_bytes,
     pdf_bytes,
     preprocessing_panels,
+    scale_key,
     section_title,
     step_strip_html,
     summary_card_html,
     to_display,
     top_features,
+    visible_parts,
 )
-from src.config import ANALYSIS_MODELS, CLASS_NAMES, DEFAULT_ANALYSIS_MODEL, RISK_NO_CELL_LEVEL
+from src.config import (
+    ANALYSIS_MODELS,
+    CLASS_NAMES,
+    DEFAULT_ANALYSIS_MODEL,
+    RISK_NO_CELL_LEVEL,
+    SCALE_AUTO,
+    SCALE_MANUAL,
+    SCALE_MANUAL_RANGE,
+    SCALE_OPTIONS,
+    SCALE_WARNING,
+)
 from src.dataset import CLASS_COLORS
-from src.risk_report import METHOD_NAMES, dominant_label, fmt_pct
+from src.risk_report import METHOD_NAMES, dominant_label, fmt_num, fmt_pct, scale_text
 
 UPLOAD_TYPES = ["jpg", "jpeg", "png", "tif", "tiff"]
 GRID_COLUMNS = 6       # Hücre ızgarasında satır başına kırpım: 1080p ekranda kırpımlar ~150 px kalır
@@ -87,6 +100,16 @@ EXTRA_TITLE = "blast_tipi_v1 (deneysel, hasta düzeyi ALL/AML)"
 EXTRA_SENTENCE = ("Hücre sınıflamaz; hastanın tüm blastlarından hastanın ALL mi AML mi olduğunu tahmin eder. Yalnızca "
                   "Hasta modunda, v2/v4'ün üstüne ek analiz olarak çalışır.")
 WELCOME_UPLOAD_KEY = "karsilama_yukle"
+# Görüntü ölçeği: üç ana kart; "Elle gir" yalnızca kapalı "Gelişmiş ayarlar" bölümünde
+SCALE_KEY = "olcek_secimi"
+SCALE_CROP_KEY = "olcek_tek_hucre"
+SCALE_MANUAL_KEY = "olcek_elle_acik"
+SCALE_VALUE_KEY = "olcek_elle_px"
+SCALE_CARDS = {
+    SCALE_AUTO: "Çoğu görüntü için. Alyuvarları tam görünen kan yaymaları.",
+    "la": "Yalnızca bu veri setinin küçültülmemiş görüntüleri.",
+    "munih": "Yalnızca bu veri setinin küçültülmemiş görüntüleri.",
+}
 # Model kartlarının görev cümlesi (yalnızca görünüm; model tanımı config.ANALYSIS_MODELS, rozet sayıları
 # app.ortak.model_badges ile outputs/ CSV'lerinden)
 MODEL_CARDS = {
@@ -193,7 +216,39 @@ def choose_mode() -> str:
     return st.radio("Analiz modu", MODES, key=MODE_KEY, horizontal=True, label_visibility="collapsed")
 
 
-def pick_example(idx: int, model_key: str) -> None:
+def choose_scale() -> dict:
+    """
+    Görüntü ölçeğini seçtirir (iki analiz modunda ortak): üç kart (otomatik, iki hazır ayar), "Tek hücre kırpımı"
+    anahtarı ve kapalı "Gelişmiş ayarlar" bölümünde elle eritrosit çapı girişi. Elle giriş açıksa kart seçimi yerine o
+    kullanılır ve bu, kartların altında yazılır.
+
+    Döndürür:
+        DEFAULT_SCALE biçiminde seçim (run_pipeline parametreleri).
+    """
+    with st.container(key="kart_olcek"):
+        cards = list(SCALE_CARDS)
+        scale = st.radio(
+            "Görüntü ölçeği", cards, key=SCALE_KEY, horizontal=True, format_func=lambda k: SCALE_OPTIONS[k]["ad"],
+            captions=[SCALE_CARDS[k] + (f" Alyuvar çapı {SCALE_OPTIONS[k]['cap']:.0f} px." if SCALE_OPTIONS[k]["cap"]
+                                        else "") for k in cards],
+            help="Program hücre boyutlarını alyuvar (eritrosit) çapına göre ölçer. Alyuvarlar yarım ya da eksikse "
+                 "otomatik tahmin yanılır; görüntünün kaynağı biliniyorsa hazır ayarı seçin.")
+        crop = st.toggle("Tek hücre kırpımı", key=SCALE_CROP_KEY,
+                         help="Görüntü, ortasında tek bir akyuvar olan dar bir kesitse açın: yalnızca ortadaki hücre "
+                              "değerlendirilir. Birden çok hücreli görüntülerde kapalı bırakın.")
+        with st.expander("Gelişmiş ayarlar"):
+            manual = st.checkbox("Alyuvar çapını elle gir", key=SCALE_MANUAL_KEY)
+            low, high = SCALE_MANUAL_RANGE
+            value = st.number_input("Alyuvar çapı (px, yüklenen görüntünün pikselinde)", min_value=low, max_value=high,
+                                    value=30.0, step=1.0, key=SCALE_VALUE_KEY, disabled=not manual)
+        if manual:
+            st.info(f"Elle girilen ölçek kullanılacak: {fmt_num(value, 1)} px (üstteki kart seçimi geçersiz).",
+                    icon=":material/straighten:")
+    return {"scale": SCALE_MANUAL if manual else scale, "manual_diameter": float(value) if manual else None,
+            "single_cell": bool(crop)}
+
+
+def pick_example(idx: int, model_key: str, scale: dict) -> None:
     """
     Karşılama panelindeki bir örnek önizlemesine tıklanınca o örneği seçer ve analizi başlatır (buton geri çağrısı;
     widget durumu çizimden önce güncellenir).
@@ -201,28 +256,31 @@ def pick_example(idx: int, model_key: str) -> None:
     Parametreler:
         idx: example_images tablosundaki satır indeksi.
         model_key: Seçili sınıflandırıcı.
+        scale: Görüntü ölçeği seçimi (choose_scale).
     """
     st.session_state[SOURCE_KEY] = SOURCES[0]
     st.session_state[EXAMPLE_KEY] = idx
     path = example_images().loc[idx, "dosya_yolu"]
     data = example_bytes(path)
     if data is not None:
-        st.session_state[INPUT_KEY] = {"veri": data, "ad": Path(path).name, "model": model_key}
+        st.session_state[INPUT_KEY] = {"veri": data, "ad": Path(path).name, "model": model_key, "olcek": scale}
 
 
-def start_from_upload(model_key: str) -> None:
+def start_from_upload(model_key: str, scale: dict) -> None:
     """
     Karşılama panelinin büyük yükleme alanına dosya bırakılınca analizi başlatır (file_uploader geri çağrısı).
 
     Parametreler:
         model_key: Seçili sınıflandırıcı.
+        scale: Görüntü ölçeği seçimi (choose_scale).
     """
     uploaded = st.session_state.get(WELCOME_UPLOAD_KEY)
     if uploaded is not None:
-        st.session_state[INPUT_KEY] = {"veri": uploaded.getvalue(), "ad": uploaded.name, "model": model_key}
+        st.session_state[INPUT_KEY] = {"veri": uploaded.getvalue(), "ad": uploaded.name, "model": model_key,
+                                       "olcek": scale}
 
 
-def choose_input(model_key: str) -> None:
+def choose_input(model_key: str, scale: dict) -> None:
     """
     Görüntü kaynağını (hazır örnek veya yükleme; seçilebilir kartlar) seçtirir, seçili görüntünün önizlemesini gösterir;
     "Analiz et" ile seçimi oturum durumuna yazar.
@@ -232,6 +290,7 @@ def choose_input(model_key: str) -> None:
 
     Parametreler:
         model_key: Seçili sınıflandırıcı (choose_model çıktısı); butona basıldığında girdiyle birlikte saklanır.
+        scale: Görüntü ölçeği seçimi (choose_scale); girdiyle birlikte saklanır.
     """
     data, name, thumb = None, None, None
     with st.container(key="kart_girdi"):
@@ -268,10 +327,10 @@ def choose_input(model_key: str) -> None:
                 st.html(f"<div class='onizleme-ad'>{name}</div>")
             if st.button("Analiz et", type="primary", disabled=data is None, icon=":material/play_arrow:",
                          key="analiz_et", width="stretch"):
-                st.session_state[INPUT_KEY] = {"veri": data, "ad": name, "model": model_key}
+                st.session_state[INPUT_KEY] = {"veri": data, "ad": name, "model": model_key, "olcek": scale}
 
 
-def welcome_panel(model_key: str) -> None:
+def welcome_panel(model_key: str, scale: dict) -> None:
     """
     Boş durum: henüz analiz yokken karşılama paneli — kısa açıklama, büyük ve ortalanmış yükleme alanı (dosya
     bırakılınca analiz başlar), altında tıklanınca analizi başlatan hazır örnek önizlemeleri ve işlem hattı şeridi.
@@ -281,6 +340,7 @@ def welcome_panel(model_key: str) -> None:
 
     Parametreler:
         model_key: Seçili sınıflandırıcı (başlatılan analiz bu modelle yapılır).
+        scale: Görüntü ölçeği seçimi (başlatılan analiz bu ölçekle yapılır).
     """
     with st.container(key="kart_karsilama"):
         st.html("<div class='karsilama'>"
@@ -294,7 +354,7 @@ def welcome_panel(model_key: str) -> None:
         _, mid, _ = st.columns([1, 4, 1])
         with mid:
             st.file_uploader("Kan yayması görüntüsü (JPG, PNG, TIF)", type=UPLOAD_TYPES, key=WELCOME_UPLOAD_KEY,
-                             on_change=start_from_upload, args=(model_key,), label_visibility="collapsed")
+                             on_change=start_from_upload, args=(model_key, scale), label_visibility="collapsed")
         examples = example_images()
         if not examples.empty:
             st.html("<div class='karsilama-ara'><span>ya da hazır bir örnekle deneyin</span></div>")
@@ -305,7 +365,7 @@ def welcome_panel(model_key: str) -> None:
                     if thumb is not None:
                         st.image(thumb, width="stretch")
                     label = row["metin"].split(" — ")[0]
-                    st.button(label, key=f"ornek_kart_{i}", on_click=pick_example, args=(i, model_key),
+                    st.button(label, key=f"ornek_kart_{i}", on_click=pick_example, args=(i, model_key, scale),
                               width="stretch", help=row["metin"], icon=":material/play_arrow:")
         st.markdown(step_strip_html(None), unsafe_allow_html=True)
 
@@ -317,7 +377,7 @@ def show_preprocessing(result: dict) -> None:
     Parametreler:
         result: run_pipeline çıktısı.
     """
-    panels = preprocessing_panels(result["on_isleme"])
+    panels = preprocessing_panels(visible_parts(result)[0])
     for start in range(0, len(panels), 4):
         cols = st.columns(4)
         for col, (title, image, text) in zip(cols, panels[start:start + 4]):
@@ -335,24 +395,24 @@ def show_segmentation(result: dict) -> None:
     Parametreler:
         result: run_pipeline çıktısı.
     """
-    seg, steps = result["segmentasyon"], result["on_isleme"]
+    seg, (steps, shown_labels) = result["segmentasyon"], visible_parts(result)
     n_cells = len(result["hucreler"])
     method = METHOD_NAMES[seg["yontem"]]
     if seg["geri_donus"]:
         st.warning(f"K-means bu görüntüde hiç çekirdek bulamadı; **Otsu geri dönüşü** kullanıldı. Model Otsu "
                    "kırpımlarıyla eğitilmediği için sonuç düşük güvenli sayılır.", icon=":material/info:")
-    st.markdown(f"Kullanılan yöntem: **{method}** · bulunan çekirdek: **{n_cells}** · tahmini eritrosit çapı "
-                f"**{seg['eritrosit_capi']:.1f} px** "
-                f"({'görüntüden ölçüldü' if seg['eritrosit_tahmini_guvenilir'] else 'görüntü tipi yedek değeri'}) · "
+    st.markdown(f"Kullanılan yöntem: **{method}** · bulunan çekirdek: **{n_cells}** · {scale_text(seg)} · "
                 f"görüntü tipi: **{'yayma' if seg['tip'] == 'yayma' else 'yakın çekim'}**")
     c1, c2 = st.columns(2)
     with c1:
-        st.image(to_display(label_mask_image(seg["etiketler"])), width="stretch")
+        st.image(to_display(label_mask_image(shown_labels)), width="stretch")
         st.caption("Çekirdek maskesi (beyaz). Boyut eşikleri eritrosit çapına oranlıdır; çok küçük parçalar atılır.")
     with c2:
-        st.image(boundary_overlay(steps["renk_normalize"], seg["etiketler"], COMPARE_CONTOUR_COLOR), width="stretch")
+        st.image(boundary_overlay(steps["renk_normalize"], shown_labels, COMPARE_CONTOUR_COLOR), width="stretch")
         st.caption(f"{method} çekirdek konturları, renk normalize görüntü üzerinde.")
 
+    if seg["tek_hucre"]:   # üç yöntem tüm görüntüde çalışır; kutu içi tek hücre segmentasyonuyla karşılaştırılamaz
+        return
     if st.toggle("Üç yöntemi karşılaştır", help="Aynı görüntüde Otsu, K-means ve Watershed sonuçları yan yana.",
                  key="yontem_karsilastir"):
         labels = compare_methods(image_key(st.session_state[INPUT_KEY]["veri"]), steps, seg["eritrosit_capi"])
@@ -465,12 +525,14 @@ def show_status(result: dict) -> None:
         st.error("Bu görüntüde hiç hücre çekirdeği bulunamadı; risk **değerlendirilemedi**. Görüntü bir kan "
                  "yayması değilse, çok soluksa veya lökosit içermiyorsa bu beklenen bir sonuçtur.",
                  icon=":material/error:")
+        if not result["segmentasyon"]["olcek_guvenilir"]:
+            st.warning(SCALE_WARNING, icon=":material/straighten:")
     elif risk["guven"] == "Düşük":
         st.html(low_confidence_html(risk["guven_nedenleri"]))
 
 
 def result_header(title: str, used_model: str, model_key: str, pdf_label: str, pdf_data, file_name: str,
-                  pdf_key: str) -> None:
+                  pdf_key: str, scale_note: str, scale_changed: bool) -> None:
     """
     Sonuç bölümünün başlık satırı: başlık ve kullanılan model solda, PDF indirme butonu sağda; seçili model farklıysa
     yeniden analiz notu.
@@ -483,6 +545,8 @@ def result_header(title: str, used_model: str, model_key: str, pdf_label: str, p
         pdf_data: PDF baytları.
         file_name: İndirilen dosya adı.
         pdf_key: Buton anahtarı.
+        scale_note: Kullanılan görüntü ölçeği metni.
+        scale_changed: Seçili ölçek analizdekinden farklı mı.
     """
     with st.container(key=f"sonuc_baslik_{pdf_key}"):
         left, right = st.columns([3, 1], vertical_alignment="center")
@@ -490,6 +554,7 @@ def result_header(title: str, used_model: str, model_key: str, pdf_label: str, p
             st.subheader(title)
             st.markdown(f"Kullanılan model: **{ANALYSIS_MODELS[used_model]['ad']}** — "
                         f"{ANALYSIS_MODELS[used_model]['aciklama']}")
+            st.caption(f"Görüntü ölçeği: {scale_note}")
         with right:
             st.download_button(pdf_label, data=pdf_data, file_name=file_name, mime="application/pdf", type="primary",
                                icon=":material/picture_as_pdf:", width="stretch", key=pdf_key)
@@ -497,6 +562,9 @@ def result_header(title: str, used_model: str, model_key: str, pdf_label: str, p
     if used_model != model_key:
         st.info(f"Seçili model ({ANALYSIS_MODELS[model_key]['ad']}) bu analizdekinden farklı. Sonuçları bu modelle "
                 "görmek için analizi yeniden başlatın.", icon=":material/info:")
+    if scale_changed:
+        st.info("Seçili görüntü ölçeği bu analizdekinden farklı. Sonuçları yeni ölçekle görmek için analizi yeniden "
+                "başlatın.", icon=":material/info:")
 
 
 def show_result(result: dict) -> None:
@@ -520,8 +588,8 @@ def show_result(result: dict) -> None:
         with t2:
             st.image(result["gorsel_orijinal"], width="stretch")
         with t3:
-            seg = result["segmentasyon"]
-            st.image(mask_overlay(result["on_isleme"]["renk_normalize"], seg["etiketler"]), width="stretch")
+            seg, (steps, labels) = result["segmentasyon"], visible_parts(result)
+            st.image(mask_overlay(steps["renk_normalize"], labels), width="stretch")
             st.caption(f"{METHOD_NAMES[seg['yontem']]} çekirdek maskesi (renkli alan), renk normalize 256 px görüntü "
                        "üzerinde.")
     with c2:
@@ -562,23 +630,25 @@ def cell_table(result: dict) -> None:
                                 for c in ("P(ALL)", "P(AML)", "P(Healthy)")})
 
 
-def single_image_tab(model_key: str) -> None:
+def single_image_tab(model_key: str, scale: dict) -> None:
     """
     Tek görüntü sekmesi: girdi kartı; analiz yoksa karşılama paneli; varsa adım şeridi, özet kartı, görüntü kartları,
     sekmeli aşama ayrıntıları.
 
     Parametreler:
         model_key: Seçili sınıflandırıcı.
+        scale: Görüntü ölçeği seçimi (choose_scale).
     """
-    choose_input(model_key)
+    choose_input(model_key, scale)
     current = st.session_state.get(INPUT_KEY)
     if current is None:
-        welcome_panel(model_key)
+        welcome_panel(model_key, scale)
         return
     used_model = current.get("model", DEFAULT_ANALYSIS_MODEL)
+    used_scale = current.get("olcek", DEFAULT_SCALE)
     strip = st.empty()
     try:
-        result = analyze_with_progress(current["veri"], current["ad"], used_model, strip=strip)
+        result = analyze_with_progress(current["veri"], current["ad"], used_model, strip=strip, scale=used_scale)
     except ValueError as exc:
         st.error(str(exc), icon=":material/error:")
         return
@@ -589,7 +659,8 @@ def single_image_tab(model_key: str) -> None:
 
     stem = Path(result["goruntu_adi"]).stem.replace(" ", "_")
     result_header(f"Sonuçlar: {current['ad']}", used_model, model_key, "PDF raporu indir",
-                  pdf_bytes(f"{image_key(current['veri'])}_{used_model}", result), f"{stem}_rapor.pdf", "pdf_tek")
+                  pdf_bytes(f"{image_key(current['veri'])}_{used_model}_{scale_key(used_scale)}", result),
+                  f"{stem}_rapor.pdf", "pdf_tek", scale_text(result["segmentasyon"]), used_scale != scale)
     show_status(result)
     show_result(result)
     section_title("Aşama ayrıntıları", "Pipeline'ın her aşamasının ara çıktıları.")
@@ -625,13 +696,14 @@ def preview_grid(items: list[tuple[np.ndarray | None, str]], columns: int = PREV
                 st.html(f"<div class='onizleme-ad'>{text}</div>")
 
 
-def choose_patient_input(model_key: str) -> None:
+def choose_patient_input(model_key: str, scale: dict) -> None:
     """
     Aynı hastanın görüntülerini (hazır örneklerden çoklu seçim veya çoklu yükleme) ve hasta etiketini seçtirir; seçilen
     görüntüleri önizleme ızgarasında gösterir; "Hasta analizi" ile seçimi oturum durumuna yazar.
 
     Parametreler:
         model_key: Seçili sınıflandırıcı (girdiyle birlikte saklanır).
+        scale: Görüntü ölçeği seçimi (girdiyle birlikte saklanır; tüm görüntülere uygulanır).
     """
     images, thumbs = [], []
     with st.container(key="kart_hasta_girdi"):
@@ -672,19 +744,20 @@ def choose_patient_input(model_key: str) -> None:
             if st.button("Hasta analizi", type="primary", disabled=not images, icon=":material/play_arrow:",
                          key="hasta_analiz_et", width="stretch"):
                 st.session_state[PATIENT_KEY] = {"goruntuler": images, "model": model_key,
-                                                  "etiket": label.strip() or "Hasta"}
+                                                  "etiket": label.strip() or "Hasta", "olcek": scale}
         if thumbs:
             st.html(f"<div class='etiket-kucuk' style='margin-top:0.4rem'>Seçilen görüntüler ({len(thumbs)})</div>")
             preview_grid(thumbs)
 
 
-def analyze_patient(images: list[dict], model_key: str) -> tuple[list[dict], list[dict], list[str]]:
+def analyze_patient(images: list[dict], model_key: str, scale: dict) -> tuple[list[dict], list[dict], list[str]]:
     """
     Hastanın görüntülerini sırayla analiz eder; adım şeridi her görüntü için dolar.
 
     Parametreler:
         images: {veri, ad} listesi.
         model_key: Sınıflandırıcı.
+        scale: Görüntü ölçeği seçimi.
 
     Döndürür:
         (başarılı run_pipeline çıktıları, bunların {veri, ad} girdileri (aynı sırada), okunamayan görüntülerin hata
@@ -696,7 +769,7 @@ def analyze_patient(images: list[dict], model_key: str) -> tuple[list[dict], lis
         note = f"Görüntü {i}/{len(images)}: {img['ad']}"
         try:
             results.append(analyze_with_progress(img["veri"], img["ad"], model_key, strip=strip, note=note,
-                                                 final=i == len(images)))
+                                                 final=i == len(images), scale=scale))
             done.append(img)
         except ValueError as exc:
             errors.append(f"{img['ad']}: {exc}")
@@ -709,7 +782,7 @@ def analyze_patient(images: list[dict], model_key: str) -> tuple[list[dict], lis
 
 
 
-def experimental_blast(images: list[dict], results: list[dict], model_key: str) -> dict | None:
+def experimental_blast(images: list[dict], results: list[dict], model_key: str, scale: dict) -> dict | None:
     """
     Deneysel hasta düzeyi blast tipini hesaplar (blast_tipi_v1; görüntü başına blast öznitelikleri önbellekli).
 
@@ -717,6 +790,7 @@ def experimental_blast(images: list[dict], results: list[dict], model_key: str) 
         images: Analiz edilen görüntülerin {veri, ad} listesi (results ile aynı sırada, başarılı olanlar).
         results: run_pipeline çıktıları.
         model_key: Blast adaylarını belirleyen sınıflandırıcı.
+        scale: Görüntü ölçeği seçimi (önbellek anahtarı).
 
     Döndürür:
         patient_blast_type çıktısı; model yüklenemezse None.
@@ -728,7 +802,7 @@ def experimental_blast(images: list[dict], results: list[dict], model_key: str) 
                  icon=":material/error:")
         return None
     with st.spinner("Blast adayları tipleniyor..."):
-        tables = [blast_rows_cached(image_key(img["veri"]), model_key, r) for img, r in zip(images, results)]
+        tables = [blast_rows_cached(f"{image_key(img['veri'])}_{scale_key(scale)}", model_key, r) for img, r in zip(images, results)]
         return patient_blast_type(tables, model, meta)
 
 
@@ -747,37 +821,43 @@ def show_experimental(blast: dict) -> None:
         st.warning(EXPERIMENTAL_WARNING, icon=":material/science:")
 
 
-def patient_tab(model_key: str) -> None:
+def patient_tab(model_key: str, scale: dict) -> None:
     """
     Hasta modu sekmesi: girdi kartı (seçilen görüntülerin önizleme ızgarası); analizde adım şeridi, hasta özeti kartı,
     yorum kartı, isteğe bağlı deneysel kart, görüntü tablosu kartı ve sonuç önizlemeleri; hasta PDF raporu.
 
     Parametreler:
         model_key: Seçili sınıflandırıcı.
+        scale: Görüntü ölçeği seçimi (choose_scale).
     """
     st.html("<div class='bolum-not' style='margin:0.2rem 0 0.6rem'>Aynı hastaya ait birden çok görüntüdeki hücreler "
             "tek havuzda birleştirilir; risk skoru tek görüntüdeki tanımın aynısıdır (anormal hücre / toplam hücre)."
             "</div>")
-    choose_patient_input(model_key)
+    choose_patient_input(model_key, scale)
     experimental = experimental_on()
     current = st.session_state.get(PATIENT_KEY)
     if current is None:
         st.info("Görüntüleri seçin veya yükleyin, ardından **Hasta analizi**'ne basın.", icon=":material/info:")
         return
-    used_model = current["model"]
-    results, ok_images, errors = analyze_patient(current["goruntuler"], used_model)
+    used_model, used_scale = current["model"], current.get("olcek", DEFAULT_SCALE)
+    results, ok_images, errors = analyze_patient(current["goruntuler"], used_model, used_scale)
     for e in errors:
         st.error(e, icon=":material/error:")
     if not results:
         st.error("Hiçbir görüntü analiz edilemedi.", icon=":material/error:")
         return
     risk = patient_risk(results)
-    blast = experimental_blast(ok_images, results, used_model) if experimental else None
-    key = "_".join([image_key(img["veri"])[:12] for img in ok_images] + [used_model, str(blast is not None)])
+    blast = experimental_blast(ok_images, results, used_model, used_scale) if experimental else None
+    key = "_".join([image_key(img["veri"])[:12] for img in ok_images] + [used_model, scale_key(used_scale), str(blast is not None)])
     name = current["etiket"].replace(" ", "_")
     result_header(f"Hasta özeti: {current['etiket']} · {len(results)} görüntü", used_model, model_key,
                   "Hasta raporu (PDF)", patient_pdf_bytes(key, results, risk, current["etiket"], blast),
-                  f"{name}_hasta_rapor.pdf", "pdf_hasta")
+                  f"{name}_hasta_rapor.pdf", "pdf_hasta",
+                  scale_text(results[0]["segmentasyon"]) if used_scale["scale"] != SCALE_AUTO
+                  else "otomatik, her görüntüde ayrı tahmin (değerler raporda)", used_scale != scale)
+    if risk["olcek_guvenilmez"]:
+        st.warning(f"{SCALE_WARNING} (Görüntü {', '.join(str(i) for i in risk['olcek_guvenilmez'])})",
+                   icon=":material/straighten:")
     if risk["risk_seviyesi"] == RISK_NO_CELL_LEVEL:
         st.error("Görüntülerin hiçbirinde hücre çekirdeği bulunamadı; risk **değerlendirilemedi**.",
                  icon=":material/error:")
@@ -820,7 +900,9 @@ def page() -> None:
     if ensure_model(model_key) is None:   # hata veya zaman aşımında açık mesaj ve "Yeniden dene" gösterildi
         return
     extra_analysis_card()
-    if choose_mode() == MODES[0]:
-        single_image_tab(model_key)
+    mode = choose_mode()
+    scale = choose_scale()
+    if mode == MODES[0]:
+        single_image_tab(model_key, scale)
     else:
-        patient_tab(model_key)
+        patient_tab(model_key, scale)

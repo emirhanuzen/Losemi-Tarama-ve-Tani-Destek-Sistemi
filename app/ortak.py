@@ -36,6 +36,7 @@ from src.config import (
     PATIENT_MODEL_FILE,
     RISK_NO_CELL_LEVEL,
     RISK_RESULT_SUFFIX,
+    SCALE_AUTO,
     STAGE_OUTPUT_DIRS,
 )
 from src.dataset import CLASS_COLORS
@@ -1178,26 +1179,67 @@ def image_key(data: bytes) -> str:
     return hashlib.sha1(data).hexdigest()
 
 
-@st.cache_data(show_spinner=False, max_entries=16)
-def analyze_cached(data: bytes, name: str, model_key: str = DEFAULT_ANALYSIS_MODEL, _progress=None) -> dict:
+# Görüntü ölçeği seçiminin varsayılanı: şimdiye kadarki davranış (otomatik tahmin, tam görüntü). Anahtarlar
+# src.pipeline.run_pipeline parametre adlarıdır.
+DEFAULT_SCALE = {"scale": SCALE_AUTO, "manual_diameter": None, "single_cell": False}
+
+
+def scale_key(scale: dict | None) -> str:
     """
-    Görüntüyü uçtan uca pipeline'dan geçirir; aynı görüntü ve aynı model için sonuç önbellekten gelir.
+    Ölçek seçiminden kısa önbellek anahtarı üretir (aynı görüntünün farklı ölçekli sonuçları karışmasın).
+
+    Parametreler:
+        scale: DEFAULT_SCALE biçiminde seçim veya None (otomatik).
+
+    Döndürür:
+        Ör. "la_None_True".
+    """
+    return "_".join(str(v) for v in (scale or DEFAULT_SCALE).values())
+
+
+def visible_parts(result: dict) -> tuple[dict, np.ndarray]:
+    """
+    Gösterilecek ara çıktılar ve etiket maskesi. Tek hücre kırpımında 256 px tuvalin çoğu siyah dolgudur; yalnızca
+    kırpımın bulunduğu pencere döndürülür. Diğer analizlerde değişiklik yapılmaz.
+
+    Parametreler:
+        result: run_pipeline çıktısı.
+
+    Döndürür:
+        (ön işleme ara çıktıları, etiketli çekirdek maskesi).
+    """
+    steps, seg = result["on_isleme"], result["segmentasyon"]
+    if not seg["tek_hucre"]:
+        return steps, seg["etiketler"]
+    x0, y0, x1, y1 = seg["geometri"]["pencere"]
+    window = (slice(y0, y1), slice(x0, x1))
+    return {k: v if k == "orijinal" else v[window] for k, v in steps.items()}, seg["etiketler"][window]
+
+
+@st.cache_data(show_spinner=False, max_entries=16)
+def analyze_cached(data: bytes, name: str, model_key: str = DEFAULT_ANALYSIS_MODEL, scale: dict | None = None,
+                   _progress=None) -> dict:
+    """
+    Görüntüyü uçtan uca pipeline'dan geçirir; aynı görüntü, model ve ölçek için sonuç önbellekten gelir.
 
     Parametreler:
         data: Görüntü dosyasının baytları (önbellek anahtarı bu içeriğin özetidir).
         name: Raporda görünecek dosya adı.
         model_key: Sınıflandırıcı (config.ANALYSIS_MODELS anahtarı; önbellek anahtarına girer).
+        scale: Görüntü ölçeği seçimi (DEFAULT_SCALE biçimi: run_pipeline'ın scale, manual_diameter, single_cell
+            parametreleri; önbellek anahtarına girer). None: otomatik.
         _progress: İsteğe bağlı ilerleme geri çağrısı (alt çizgili: önbellek anahtarına girmez).
 
     Döndürür:
         src.pipeline.run_pipeline çıktısı.
     """
     from src.pipeline import run_pipeline
-    return run_pipeline(decode_image(data), image_name=name, progress=_progress, model_key=model_key)
+    return run_pipeline(decode_image(data), image_name=name, progress=_progress, model_key=model_key,
+                        **(scale or DEFAULT_SCALE))
 
 
 def analyze_with_progress(data: bytes, name: str, model_key: str = DEFAULT_ANALYSIS_MODEL, strip=None,
-                          note: str = "", final: bool = True) -> dict:
+                          note: str = "", final: bool = True, scale: dict | None = None) -> dict:
     """
     Analizi ayrı bir iş parçacığında çalıştırır ve ana iş parçacığında pipeline adım şeridini aşama aşama doldurur.
 
@@ -1214,6 +1256,7 @@ def analyze_with_progress(data: bytes, name: str, model_key: str = DEFAULT_ANALY
         note: Şerit altındaki durum metnine eklenecek not (hasta modunda "Görüntü 2/3: ad").
         final: True ise bitişte şerit "tamamlandı" durumunda bırakılır; False ise (hasta modunda ara görüntüler)
             son çizilen aşama durumu kalır ve bir sonraki görüntü üzerine yazar.
+        scale: Görüntü ölçeği seçimi (analyze_cached ile aynı).
 
     Döndürür:
         run_pipeline çıktısı.
@@ -1228,7 +1271,7 @@ def analyze_with_progress(data: bytes, name: str, model_key: str = DEFAULT_ANALY
 
     def work() -> None:
         try:
-            state["sonuc"] = analyze_cached(data, name, model_key, _progress=report)
+            state["sonuc"] = analyze_cached(data, name, model_key, scale, _progress=report)
         except Exception as exc:  # noqa: BLE001 — hata ana iş parçacığında kullanıcıya gösterilir
             state["hata"] = exc
 
@@ -1278,7 +1321,7 @@ def pdf_bytes(key: str, _result: dict) -> bytes:
     PDF geçici bir klasöre yazılır, okunur ve silinir (reports/ altına dosya bırakılmaz).
 
     Parametreler:
-        key: Görüntü özeti + model anahtarı (önbellek anahtarı; aynı görüntünün iki modelle raporu karışmasın).
+        key: Görüntü özeti + model + ölçek anahtarı (aynı görüntünün farklı ayarlı raporları karışmasın).
         _result: run_pipeline çıktısı (anahtara girmez).
 
     Döndürür:
@@ -1309,7 +1352,7 @@ def blast_rows_cached(key: str, model_key: str, _result: dict) -> tuple:
     sınıflandırıcı için önbellekten gelir.
 
     Parametreler:
-        key: Görüntü özeti (önbellek anahtarı).
+        key: Görüntü özeti + ölçek anahtarı (önbellek anahtarı).
         model_key: Blast adaylarını belirleyen sınıflandırıcı (önbellek anahtarına girer).
         _result: run_pipeline çıktısı (anahtara girmez).
 

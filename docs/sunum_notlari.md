@@ -3322,3 +3322,70 @@ LA TEST seçimde kullanılmadı. Seçilen tek yapılandırma LA TRAIN'in tamamı
   ek analiz kartı açılıp Hasta moduna geçildi; 1366 ve 1600 px genişlikte taşma yok.
 - `python -m tests.test_arayuz` (WSL): tüm kontroller geçti; yeni kontroller ek analiz kartının varsayılan kapalı ve
   soluk durumunu, rozetlerini, tıklamayla açılıp Hasta moduna geçmesini ve kenar çubuğu satırını doğrular.
+
+## Görüntü ölçeği seçeneği ve tek hücre kırpımı
+
+### 1. Ne yapıldı
+- **Sorun:** arayüz ölçeği (eritrosit çapı) görüntüdeki eritrositlerden tahmin ediyor. Tek hücre kırpımlarında eritrosit
+  yarım ya da hiç yok; tahmin gerçek değerden (30 px) çok uzaklaşabiliyor ama yine "güvenilir" sayılıyordu.
+- **Ölçek seçeneği** (Tek görüntü ve Hasta modu): Otomatik (varsayılan), LeukemiaAttri 100x, Münih. Elle giriş, kapalı
+  "Gelişmiş ayarlar" bölümünde. PDF'te ölçek ve kaynağı (otomatik / hazır ayar / elle) yazıyor.
+  - LeukemiaAttri 30 px: LA TRAIN medyanı 12,0 px (256 px uzayı, 1283 güvenilir tahmin) × 640 / 256. LA TEST kullanılmadı.
+  - Münih 96 px: AYAR bölümü medyanı 61,3 px (`outputs/external/olcek_eritrosit_capi.csv`) × 400 / 256.
+- **Güven kontrolü:** otomatik tahmin için en az 3 tam eritrosit (kenara değmeyen, çapı tahmine ±%40 yakın) ve 6–85 px
+  aralığı. Sınırlar Kaggle geliştirme seti ve LA TRAIN kırpımlarıyla seçildi. Yalnızca bayrağı etkiler, kullanılan çapı
+  değiştirmez; bu yüzden eğitim ve test öznitelikleri aynı kalır.
+- **Tek hücre kırpımı** (`src/single_cell.py`): kırpım, eritrosit 12 px olacak ölçekte 256 px siyah tuvale konur; çekirdek
+  yalnızca kenar payı (%25) içindeki kutuda aranır (`leukemiaattri.cell_crop`). blast_tipi_v1 de aynı kutuyu kullanır.
+- Model dosyaları, risk eşikleri ve varsayılan model (v2) değişmedi.
+
+### 2. Kısa teori
+- Alan, çevre ve doku ölçüleri eritrosit çapına bölünür. Çap iki kat yanlışsa alan dört kat yanlış olur; model hücreyi
+  başka bir sınıfın boyutunda görür.
+- Küçük kırpım 256 px'e büyütülünce 5x5 medyan filtre hücreye göre çok küçük kalır, K-means de komşu hücreleri görür. Bu
+  yüzden doğru ölçek tek başına yetmez; işleme çözünürlüğü de eğitimdekiyle aynı olmalıdır.
+
+### 3. Sonuçlar
+**Yöntem seçimi (yalnızca LA TRAIN, 425 benzetim kırpımı; tam görüntüdeki sonuca göre):**
+
+| Yol | Öznitelik sapması (std) | v4 sınıf uyumu |
+|---|---|---|
+| Otomatik ölçek | 1,16 | %62 |
+| Doğru ölçek (30 px) | 0,63 | %70 |
+| Doğru ölçek + tek hücre kırpımı | 0,38 | %80 |
+
+blast_tipi_v1 P(ALL) farkı 0,068 → 0,016 (286 blast). Zemini yalnızca kenar payından ölçmek denendi, yarar sağlamadı.
+
+**Kilitli Kaggle testi (361 görüntü, v2):** tüm olasılıklar birebir aynı, görüntü makro F1 0,986 (değişmedi). 12 görüntü
+Normal → Düşük güven (10 AML, 2 ALL yayma; 11'inde zaten yedek çap kullanılıyordu). Ölçeği güvenilmez sayılan toplam 69
+görüntünün kalan 57'si önceden de Düşük güvendeydi. 7 hazır örneğin güveni değişmedi.
+
+**LA TEST kırpımları (kontrol; ayar seçimi için kullanılmadı), v4:**
+
+| | Önce (otomatik) | LA 100x | LA 100x + tek hücre | Raporlanan |
+|---|---|---|---|---|
+| Sağlıklı → Healthy (116) | 40 | 67 | 97 | 102 |
+| hasta_04 ALL | AML 0,413 | ALL 0,691 | ALL 0,666 | ALL 0,667 |
+| hasta_06 ALL | AML 0,449 | AML 0,459 | AML 0,482 | AML 0,464 |
+| hasta_08 ALL | ALL 0,669 | ALL 0,673 | ALL 0,665 | ALL 0,658 |
+| hasta_18 ALL | AML 0,205 | AML 0,499 | AML 0,465 | AML 0,372 |
+| hasta_23 AML | sonuç yok | ALL 0,532 | ALL 0,563 | AML 0,353 |
+| hasta_34 AML | AML 0,285 | AML 0,302 | AML 0,278 | AML 0,300 |
+| hasta_40 AML | AML 0,468 | AML 0,374 | AML 0,295 | AML 0,283 |
+| hasta_43 AML | AML 0,092 | AML 0,259 | AML 0,290 | AML 0,277 |
+| hasta_45 AML | AML 0,304 | AML 0,421 | AML 0,331 | AML 0,356 |
+| Doğru hasta | 5/9 | 6/9 | 6/9 | 7/9 |
+
+**Kalan fark:**
+- Sağlıklı hücrelerde 97 / 102: hücreler aynı 116 hücre. 8 hücre Healthy'den çıktı, 3 hücre Healthy'ye girdi; kayıp
+  lenfosit (10 → 7) ve eozinofilde (13 → 11). İşlemdeki tek belirgin fark renk normalizasyonu: tam görüntü yerine
+  kırpımdaki az sayıda zemin pikseli kullanılıyor.
+- Hasta tipinde 6 / 7: tek fark hasta_23. Klasörde bu hastanın tek blastı var, raporda iki blast kullanıldı. Aynı tek
+  blast tam görüntü yolunda da 0,568 (ALL) veriyor; yani fark ölçekten değil hücre sayısından geliyor.
+
+**Münih saglikli_lenfosit (5 görüntü):** v4 iki ayarda da 5/5 Healthy; v2 iki ayarda da 5/5 AML. Otomatik çap 91–165 px,
+hazır ayar 96 px. v2'nin hatası ölçekten değil, laboratuvar farkından geliyor. v4 bu veri setini eğitimde gördüğü için
+5/5 bağımsız bir başarı ölçüsü değildir.
+
+- `python -m tests.test_arayuz` (WSL): tüm bölümler geçti; yeni 6. bölüm ölçek seçeneğini sınar. Bölümler ayrı ayrı da
+  çalıştırılabilir (`python -m tests.test_arayuz 2 6`).

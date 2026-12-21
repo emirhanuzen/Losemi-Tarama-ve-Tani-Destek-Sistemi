@@ -8,6 +8,8 @@ run_pipeline tüm ara çıktıları sözlük olarak döndürür (Streamlit aray�
 Çalıştırma (proje kökünden):
     python -m src.pipeline --goruntu <yol>          # sonucu konsola yazar
     python -m src.pipeline --goruntu <yol> --pdf    # ayrıca reports/ altına PDF rapor
+    python -m src.pipeline --goruntu <yol> --olcek la --tek-hucre   # hazır ölçek, tek hücre kırpımı yolu
+    python -m src.pipeline --goruntu <yol> --olcek elle --cap 30    # eritrosit çapı elle (orijinal piksel)
 """
 
 import argparse
@@ -27,13 +29,18 @@ from src.config import (
     IMAGE_SIZE,
     REPORT_IMAGE_MAX_SIDE,
     RISK_THRESHOLDS,
+    SCALE_AUTO,
+    SCALE_MANUAL,
+    SCALE_MANUAL_RANGE,
+    SCALE_OPTIONS,
+    SCALE_WARNING,
     SEGMENTATION_FALLBACK_METHOD,
     SEGMENTATION_METHOD,
 )
 from src.dataset import CLASS_COLORS
 from src.features import crop_features
 from src.preprocessing import preprocess
-from src.risk_report import compute_risk, dominant_label, generate_pdf_report
+from src.risk_report import compute_risk, dominant_label, generate_pdf_report, scale_text
 from src.segmentation import METHODS, extract_cells, image_rbc_diameter
 from src.utils import load_image
 
@@ -108,6 +115,34 @@ def cell_features(cell: dict, diameter: float, with_bio: bool) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Görüntü ölçeği
+# ---------------------------------------------------------------------------
+
+def resolve_scale(scale: str = SCALE_AUTO, manual_diameter: float | None = None) -> dict:
+    """
+    Görüntü ölçeği seçimini eritrosit çapına çevirir.
+
+    Parametreler:
+        scale: config.SCALE_OPTIONS anahtarı ("oto", "la", "munih", "elle").
+        manual_diameter: "elle" için eritrosit çapı (orijinal görüntünün pikselinde).
+
+    Döndürür:
+        {anahtar, ad, kaynak ("otomatik"/"hazır ayar"/"elle"), cap (orijinal px; otomatikte None)}.
+
+    Hata:
+        ValueError: "elle" seçilip geçerli aralıkta (config.SCALE_MANUAL_RANGE) bir çap verilmezse.
+    """
+    spec = {"anahtar": scale, **SCALE_OPTIONS[scale]}
+    if scale == SCALE_MANUAL:
+        low, high = SCALE_MANUAL_RANGE
+        if manual_diameter is None or not low <= manual_diameter <= high:
+            raise ValueError(f"Elle ölçek için eritrosit çapı {low:.0f}-{high:.0f} px arasında olmalı "
+                             f"(verilen: {manual_diameter}).")
+        spec["cap"] = float(manual_diameter)
+    return spec
+
+
+# ---------------------------------------------------------------------------
 # Segmentasyon (geri dönüşlü)
 # ---------------------------------------------------------------------------
 
@@ -124,9 +159,11 @@ def segment_with_fallback(steps: dict, image_type: str | None = None, diameter: 
     Döndürür:
         {"etiketler" (etiketli maske), "maske" (bool), "yontem" (kullanılan yöntem), "geri_donus" (bool),
          "birincil_bolge_sayisi", "eritrosit_capi" (kullanılan), "eritrosit_tahmini_guvenilir", "tip",
-         "eritrosit_capi_olculen" (görüntüden ölçülen; güvenilmezse NaN), "eritrosit_bilesen"} sözlüğü.
+         "eritrosit_capi_olculen" (görüntüden ölçülen; güvenilmezse NaN), "eritrosit_bilesen",
+         "olcek_guvenilir" (çap verildiyse True; değilse segmentation.scale_reliable)} sözlüğü.
     """
     estimated, estimate = image_rbc_diameter(steps, image_type)
+    reliable = diameter is not None or estimate["olcek_guvenilir"]
     diameter = estimated if diameter is None else diameter
     labels = METHODS[SEGMENTATION_METHOD](steps, diameter)
     n_primary = int(len(np.unique(labels)) - 1)
@@ -137,7 +174,36 @@ def segment_with_fallback(steps: dict, image_type: str | None = None, diameter: 
     return {"etiketler": labels, "maske": labels > 0, "yontem": method, "geri_donus": fallback,
             "birincil_bolge_sayisi": n_primary, "eritrosit_capi": diameter,
             "eritrosit_tahmini_guvenilir": bool(estimate["guvenilir"]), "tip": estimate["tip"],
-            "eritrosit_capi_olculen": float(estimate["cap"]), "eritrosit_bilesen": int(estimate["bilesen_sayisi"])}
+            "eritrosit_capi_olculen": float(estimate["cap"]), "eritrosit_bilesen": int(estimate["bilesen_sayisi"]),
+            "olcek_guvenilir": bool(reliable)}
+
+
+def segment_single_cell(image: np.ndarray, image_type: str | None, native: float | None) -> tuple[dict, dict, list[dict]]:
+    """
+    Tek hücre kırpımı yolu (src.single_cell): LeukemiaAttri değerlendirmesindeki ölçek ve kutu içi segmentasyon.
+
+    Parametreler:
+        image: Kırpım (RGB).
+        image_type: Biliniyorsa görüntü tipi.
+        native: Eritrosit çapı (orijinal px); None ise olağan yolla kırpımdan tahmin edilir.
+
+    Döndürür:
+        (ön işleme ara çıktıları, segment_with_fallback biçiminde segmentasyon + "geometri", hücre listesi (0 veya 1)).
+    """
+    from src.single_cell import crop_steps, segment_crop
+
+    _, plain = preprocess(image)
+    estimated, estimate = image_rbc_diameter(plain, image_type)
+    reliable = native is not None or estimate["olcek_guvenilir"]
+    native = estimated * max(image.shape[:2]) / IMAGE_SIZE if native is None else native
+    steps, geometry = crop_steps(image, native)
+    labels, cells, method = segment_crop(steps, geometry)
+    fallback = method != SEGMENTATION_METHOD
+    return steps, {"etiketler": labels, "maske": labels > 0, "yontem": method, "geri_donus": fallback,
+                   "birincil_bolge_sayisi": 0 if fallback else len(cells), "eritrosit_capi": geometry["eritrosit"],
+                   "eritrosit_tahmini_guvenilir": bool(estimate["guvenilir"]), "tip": estimate["tip"],
+                   "eritrosit_capi_olculen": float(estimate["cap"]), "eritrosit_bilesen": int(estimate["bilesen_sayisi"]),
+                   "olcek_guvenilir": bool(reliable), "geometri": geometry}, cells
 
 
 def cell_contours(labels: np.ndarray, cells: list[dict]) -> list[np.ndarray]:
@@ -303,7 +369,8 @@ def predict_cells(features: pd.DataFrame, model_file: str = ACTIVE_MODEL_FILE) -
 
 def run_pipeline(image: str | Path | np.ndarray, image_name: str | None = None,
                  image_type: str | None = None, progress: Callable[[str, float], None] | None = None,
-                 model_key: str = DEFAULT_ANALYSIS_MODEL) -> dict:
+                 model_key: str = DEFAULT_ANALYSIS_MODEL, scale: str = SCALE_AUTO,
+                 manual_diameter: float | None = None, single_cell: bool = False) -> dict:
     """
     Tek bir kan yayması görüntüsünde tüm aşamaları çalıştırır ve ara çıktıları döndürür.
 
@@ -315,13 +382,17 @@ def run_pipeline(image: str | Path | np.ndarray, image_name: str | None = None,
             ilerleme çubuğu için). Hesaplamayı etkilemez.
         model_key: Sınıflandırıcı (config.ANALYSIS_MODELS anahtarı); varsayılan "v2". Risk eşikleri de modele
             göre seçilir (model_info).
+        scale: Görüntü ölçeği (config.SCALE_OPTIONS); "oto" dışında otomatik eritrosit tahmini kullanılmaz.
+        manual_diameter: scale "elle" ise eritrosit çapı (orijinal görüntünün pikselinde).
+        single_cell: True ise görüntü, ortasında tek hücre olan kenar paylı bir kırpım sayılır (src.single_cell).
 
     Döndürür:
         {
           "goruntu_adi": str,
           "on_isleme": preprocess ara çıktıları (orijinal, boyutlandirilmis, gecerli_maske, renk_normalize,
                        kanal, filtreli, kontrast),
-          "segmentasyon": segment_with_fallback çıktısı (etiketler, maske, yontem, geri_donus, ...),
+          "segmentasyon": segment_with_fallback çıktısı (etiketler, maske, yontem, geri_donus, ...) + olcek
+                          (resolve_scale), eritrosit_capi_dogal (orijinal px), tek_hucre; tek hücrede geometri,
           "konturlar": hücre konturları (256 px koordinatları),
           "kirpimlar": hücre kırpımları (RGB) listesi,
           "oznitelikler": hücre öznitelik tablosu (DataFrame),
@@ -332,17 +403,26 @@ def run_pipeline(image: str | Path | np.ndarray, image_name: str | None = None,
         }
     """
     info = model_info(model_key)
+    scale_spec = resolve_scale(scale, manual_diameter)
     if isinstance(image, (str, Path)):
         image_name = image_name or Path(image).name
         image = load_image(image)
     image_name = image_name or "goruntu"
     report = progress or (lambda stage, done: None)
     report("Ön işleme", 0.0)
-    _, steps = preprocess(image)
-    report("Segmentasyon", 0.15)
-    seg = segment_with_fallback(steps, image_type)
-    report("Hücre çıkarma", 0.35)
-    cells = extract_cells(steps["renk_normalize"], seg["etiketler"], steps["gecerli_maske"], seg["eritrosit_capi"])
+    to_native = max(image.shape[:2]) / IMAGE_SIZE   # 256 px uzayı → orijinal piksel
+    if single_cell:
+        report("Segmentasyon", 0.15)
+        steps, seg, cells = segment_single_cell(image, image_type, scale_spec["cap"])
+        to_native = 1 / seg["geometri"]["olcek"]
+        report("Hücre çıkarma", 0.35)
+    else:
+        _, steps = preprocess(image)
+        report("Segmentasyon", 0.15)
+        seg = segment_with_fallback(steps, image_type, scale_spec["cap"] and scale_spec["cap"] / to_native)
+        report("Hücre çıkarma", 0.35)
+        cells = extract_cells(steps["renk_normalize"], seg["etiketler"], steps["gecerli_maske"], seg["eritrosit_capi"])
+    seg.update({"olcek": scale_spec, "eritrosit_capi_dogal": seg["eritrosit_capi"] * to_native, "tek_hucre": single_cell})
     # Eğitim tablosunda çap 2 ondalığa yuvarlanarak saklandı (cells_index.csv); aynı değerle hesapla
     diameter = round(seg["eritrosit_capi"], 2)
     report("Öznitelik çıkarma", 0.45)
@@ -360,7 +440,11 @@ def run_pipeline(image: str | Path | np.ndarray, image_name: str | None = None,
     })
     report("Risk skoru ve görselleştirme", 0.85)
     contours = cell_contours(seg["etiketler"], cells)
-    risk = compute_risk(table, seg["yontem"], seg["geri_donus"], info["esikler"])
+    risk = compute_risk(table, seg["yontem"], seg["geri_donus"], info["esikler"],
+                        None if seg["olcek_guvenilir"] else SCALE_WARNING)
+    if single_cell:   # çizim, resize_with_padding koordinatlarını bekler
+        from src.single_cell import to_padded
+        contours = [to_padded(c, seg["geometri"], image.shape) for c in contours]
     original, overlay = draw_cells(image, contours, classes)
     report("Tamamlandı", 1.0)
     return {
@@ -382,7 +466,7 @@ def print_result(result: dict) -> None:
     print(f"Görüntü: {result['goruntu_adi']}")
     print(f"Model: {result['model']['ad']} ({result['model']['dosya']})")
     print(f"Segmentasyon: {seg['yontem']}" + (" (geri dönüş: K-means hücre bulamadı)" if seg["geri_donus"] else "")
-          + f", eritrosit çapı {seg['eritrosit_capi']:.1f} px, tip {seg['tip']}")
+          + f", {scale_text(seg)}, tip {seg['tip']}")
     print(f"Hücre: {r['toplam_hucre']} (ALL {c['ALL']}, AML {c['AML']}, Healthy {c['Healthy']})")
     print(f"Anormal hücre oranı: {r['anormal_oran']:.3f} (yumuşak {r['anormal_oran_yumusak']:.3f})")
     print(f"Risk seviyesi: {r['risk_seviyesi']}, baskın tip: {dominant_label(r)}")
@@ -390,15 +474,20 @@ def print_result(result: dict) -> None:
 
 
 def main() -> None:
-    """Komut satırı: python -m src.pipeline --goruntu <yol> [--model v2|v4] [--pdf] [--cikti <pdf yolu>]."""
+    """Komut satırı: python -m src.pipeline --goruntu <yol> [--model v2|v4] [--olcek oto|la|munih|elle] [--cap <px>] [--tek-hucre]
+    [--pdf] [--cikti <pdf yolu>]."""
     parser = argparse.ArgumentParser(description="Uçtan uca lösemi tarama pipeline'ı")
     parser.add_argument("--goruntu", required=True, help="Kan yayması görüntüsünün yolu")
     parser.add_argument("--model", default=DEFAULT_ANALYSIS_MODEL, choices=list(ANALYSIS_MODELS),
                         help="Sınıflandırıcı (varsayılan v2; v4 araştırma modeli)")
+    parser.add_argument("--olcek", default=SCALE_AUTO, choices=list(SCALE_OPTIONS), help="Görüntü ölçeği (varsayılan oto)")
+    parser.add_argument("--cap", type=float, default=None, help="--olcek elle için eritrosit çapı (orijinal px)")
+    parser.add_argument("--tek-hucre", action="store_true", help="Görüntü tek hücre kırpımı (kenar paylı)")
     parser.add_argument("--pdf", action="store_true", help="reports/ altına PDF rapor üret")
     parser.add_argument("--cikti", default=None, help="PDF yolu (varsayılan reports/<ad>_rapor.pdf)")
     args = parser.parse_args()
-    result = run_pipeline(args.goruntu, model_key=args.model)
+    result = run_pipeline(args.goruntu, model_key=args.model, scale=args.olcek, manual_diameter=args.cap,
+                          single_cell=args.tek_hucre)
     print_result(result)
     if args.pdf:
         print(f"PDF rapor: {generate_pdf_report(result, args.cikti)}")

@@ -21,7 +21,14 @@ import cv2
 import numpy as np
 import pandas as pd
 
-from src.config import BLAST_RBC_PX, CLASS_NAMES, IMAGE_SIZE, PATIENT_MODEL_FILE, PATIENT_THRESHOLD
+from src.config import (
+    BLAST_RBC_PX,
+    CLASS_NAMES,
+    IMAGE_SIZE,
+    PATIENT_MODEL_FILE,
+    PATIENT_THRESHOLD,
+    SCALE_WARNING,
+)
 
 ABNORMAL = ("ALL", "AML")
 # Arayüzde ve PDF'te deneysel bölümün yanında aynen gösterilen uyarı
@@ -61,14 +68,18 @@ def patient_risk(results: list[dict]) -> dict:
         results: Aynı modelle yapılmış run_pipeline çıktıları.
 
     Döndürür:
-        compute_risk sözlüğü + goruntu_sayisi, hucresiz_goruntu, geri_donus_goruntu.
+        compute_risk sözlüğü + goruntu_sayisi, hucresiz_goruntu, geri_donus_goruntu, olcek_guvenilmez (ölçek tahmini
+        güvenilmez görüntülerin numaraları).
     """
     from src.risk_report import compute_risk
 
     cells = merged_cells(results)
     fallback = [r["segmentasyon"]["geri_donus"] for r in results]
     method = "otsu" if all(fallback) else "kmeans"
-    risk = compute_risk(cells, method, any(fallback), results[0]["model"]["esikler"])
+    unsure = [str(i) for i, r in enumerate(results, start=1) if not r["segmentasyon"]["olcek_guvenilir"]]
+    warning = f"{SCALE_WARNING} (Görüntü {', '.join(unsure)})" if unsure else None
+    risk = compute_risk(cells, method, any(fallback), results[0]["model"]["esikler"], warning)
+    risk["olcek_guvenilmez"] = [int(i) for i in unsure]
     risk["goruntu_sayisi"] = len(results)
     risk["hucresiz_goruntu"] = sum(r["hucreler"].empty for r in results)
     risk["geri_donus_goruntu"] = int(sum(fallback))
@@ -120,8 +131,7 @@ def load_blast_model() -> tuple:
 
 def native_rbc(result: dict) -> float:
     """
-    Orijinal görüntüdeki eritrosit çapı (px): pipeline'ın 256 px uzayındaki tahmini, kenar doldurmalı boyutlandırmanın
-    ölçeğiyle geri çevrilir.
+    Orijinal görüntüdeki eritrosit çapı (px): seçilen ölçek (hazır ayar / elle) veya otomatik tahmin.
 
     Parametreler:
         result: run_pipeline çıktısı.
@@ -129,14 +139,14 @@ def native_rbc(result: dict) -> float:
     Döndürür:
         Doğal eritrosit çapı (px).
     """
-    h, w = result["on_isleme"]["orijinal"].shape[:2]
-    return float(result["segmentasyon"]["eritrosit_capi"]) * max(h, w) / IMAGE_SIZE
+    return float(result["segmentasyon"]["eritrosit_capi_dogal"])
 
 
 def blast_rows(result: dict) -> tuple[pd.DataFrame, dict]:
     """
     Bir görüntüdeki blast adaylarının (seçili sınıflandırıcının ALL veya AML dediği hücreler) yüksek çözünürlüklü
-    öznitelikleri. Yol Adım 12 ALL-IDB1 dış tiplemesiyle aynıdır (modül açıklaması).
+    öznitelikleri. Yol Adım 12 ALL-IDB1 dış tiplemesiyle aynıdır (modül açıklaması). Tek hücre kırpımında ise
+    LeukemiaAttri değerlendirmesinin yolu kullanılır: hücre, kırpımın kenar payı içindeki kutuda ayrılır (segment_box).
 
     Parametreler:
         result: run_pipeline çıktısı.
@@ -144,7 +154,7 @@ def blast_rows(result: dict) -> tuple[pd.DataFrame, dict]:
     Döndürür:
         (öznitelik tablosu: hucre_no + yc_ sütunları, bilgi: aday, kullanilan, dislanan, eritrosit_dogal, olcek).
     """
-    from src.blast_features import blast_features, segment_center
+    from src.blast_features import blast_features, segment_box, segment_center
     from src.preprocessing import normalize_color
 
     cells = result["hucreler"]
@@ -164,6 +174,14 @@ def blast_rows(result: dict) -> tuple[pd.DataFrame, dict]:
     rbc = native * s
     half = int(1.5 * rbc)
     rows = []
+    if result["segmentasyon"]["tek_hucre"]:
+        from src.single_cell import cell_box
+        seg = segment_box(work, cell_box(work.shape), rbc, version="v2")
+        if seg is None:
+            info["dislanan"] = len(candidates)
+            return pd.DataFrame(), info
+        info["kullanilan"] = 1
+        return pd.DataFrame([{"hucre_no": int(candidates.iloc[0]["hucre_no"]), **blast_features(work, seg, rbc)}]), info
     for _, c in candidates.iterrows():
         # 256 px kutu merkezi → orijinal → çalışma ölçeği
         x = ((c["kutu_x"] + c["kutu_w"] / 2) - left) / s256 * s
@@ -237,6 +255,23 @@ def thumbnail(image: np.ndarray, side: int = 240) -> np.ndarray:
     return cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1 else image
 
 
+def patient_scale_text(results: list[dict], scale_text) -> str:
+    """
+    Hasta raporundaki ölçek satırı: hazır / elle ölçek tüm görüntülerde aynıdır; otomatikte görüntü başına yazılır.
+
+    Parametreler:
+        results: run_pipeline çıktıları.
+        scale_text: risk_report.scale_text.
+
+    Döndürür:
+        Metin.
+    """
+    segs = [r["segmentasyon"] for r in results]
+    if segs[0]["olcek"]["kaynak"] != "otomatik":
+        return scale_text(segs[0])
+    return "; ".join(f"görüntü {i}: {scale_text(s)}" for i, s in enumerate(segs, start=1))
+
+
 def patient_pdf(results: list[dict], risk: dict, patient_label: str, blast: dict | None = None) -> bytes:
     """
     Hasta düzeyi PDF rapor: hasta özeti (birleşik risk), görüntü başına küçük önizleme ve sonuç satırı; deneysel blast
@@ -259,7 +294,7 @@ def patient_pdf(results: list[dict], risk: dict, patient_label: str, blast: dict
     from src.dataset import CLASS_COLORS
     from src.risk_report import (REPORT_DISCLAIMER, fmt_num, fmt_pct, legend_table, model_identity,
                                  model_paragraph, page_footer, register_fonts, report_styles, rgb_to_flowable,
-                                 summary_table)
+                                 scale_keyword, scale_text, summary_table)
 
     styles = report_styles()
     font, bold = register_fonts()
@@ -294,6 +329,7 @@ def patient_pdf(results: list[dict], risk: dict, patient_label: str, blast: dict
     notes = [f"Hasta özeti, {risk['goruntu_sayisi']} görüntüdeki tüm hücrelerin tek havuzda birleştirilmesiyle "
              "hesaplandı (anormal hücre / toplam hücre). Risk eşikleri tek görüntü için seçildi; hasta düzeyinde ayrıca "
              "doğrulanmadı."]
+    notes.append(f"Görüntü ölçeği: {patient_scale_text(results, scale_text)}.")
     if risk["hucresiz_goruntu"]:
         notes.append(f"{risk['hucresiz_goruntu']} görüntüde hücre bulunamadı; bu görüntüler özete hücre katmadı.")
     story = [
@@ -313,7 +349,7 @@ def patient_pdf(results: list[dict], risk: dict, patient_label: str, blast: dict
         KeepTogether([p("Model bilgisi", "bolum"), model_paragraph(identity, styles)]),
         Spacer(1, 10), p(REPORT_DISCLAIMER, "uyari"),
     ]
-    keywords = f"model: {identity['dosya']}" + (f"; deneysel: {PATIENT_MODEL_FILE}" if blast is not None else "")
+    keywords = f"model: {identity['dosya']}; {scale_keyword(results[0]['segmentasyon'])}" + (f"; deneysel: {PATIENT_MODEL_FILE}" if blast is not None else "")
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=1.5 * cm, rightMargin=1.5 * cm, topMargin=1.4 * cm,
                             bottomMargin=1.6 * cm, title="Lösemi Tarama Raporu — Hasta Özeti",

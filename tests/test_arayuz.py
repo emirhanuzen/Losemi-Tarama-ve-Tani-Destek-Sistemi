@@ -20,11 +20,15 @@ Kontroller:
 6. Görünüm: hero metrik kartları outputs/ CSV'lerindeki değerleri gösteriyor; kenar çubuğunda varsayılan model hazır;
    model kartlarında üç rozet; boş durumda işlem hattı şeridi; hazır örnekler yalnızca kaynağı "bilinmiyor" olan
    Kaggle görüntüleri; örnek önizlemesine tıklamak analizi başlatıyor.
-7. Model yükleme hataları: dosya yok / DLL engeli mesajları; dosyası olmayan model ve takılan yükleme sonsuz bekleme
+7. Görüntü ölçeği: varsayılan otomatik; üç ana kart, "Elle gir" kartlarda yok ama Gelişmiş ayarlar'da var; hazır ayar
+   ve elle giriş pipeline'a geçiyor (sayfada ve PDF'te ölçek kaynağı yazıyor); tek hücre kırpımı ve hasta modu
+   çalışıyor; tam eritrositi olmayan görüntüde ölçek uyarısı çıkıyor.
+8. Model yükleme hataları: dosya yok / DLL engeli mesajları; dosyası olmayan model ve takılan yükleme sonsuz bekleme
    yerine açık hata ve "Yeniden dene" ile duruyor.
 
 Çalıştırma (proje kökünden):
-    python -m tests.test_arayuz
+    python -m tests.test_arayuz          # hepsi
+    python -m tests.test_arayuz 2 6      # yalnızca seçilen bölümler (birbirinden bağımsız, aynı anda çalıştırılabilir)
 Çıkış kodu: tüm kontroller geçerse 0, aksi hâlde 1.
 """
 
@@ -592,6 +596,101 @@ def check_layout() -> list[str]:
     return errors
 
 
+def check_scale() -> list[str]:
+    """
+    Görüntü ölçeği seçeneğini doğrular (yapay tek hücre görüntüsü ve bir hazır örnekle; üçüncü taraf görüntü gerekmez):
+    varsayılan ve kart listesi, hazır ayar, elle giriş, tek hücre kırpımı, hasta modu, PDF metni, güvenilmez ölçek
+    uyarısı, geçersiz elle değer.
+
+    Döndürür:
+        Hata metinleri listesi.
+    """
+    from app.ortak import example_bytes, example_images
+    from src.config import SCALE_WARNING
+    from src.pipeline import resolve_scale
+
+    errors = []
+
+    def check(name: str, ok: bool, detail: str = "") -> None:
+        """Tek bir koşulu yazdırır; sağlanmıyorsa hata listesine ekler."""
+        print(f"  {name}: {'OK' if ok else 'BAŞARISIZ'}" + (f" ({detail})" if detail else ""))
+        if not ok:
+            errors.append(f"ölçek, {name}: {detail}")
+
+    def note(at: AppTest) -> str:
+        """Sonuç başlığındaki "Görüntü ölçeği: ..." satırı."""
+        return next((c.value for c in at.caption if c.value.startswith("Görüntü ölçeği:")), "")
+
+    # Yapay kırpım: soluk zemin, ortada mor çekirdek (90 px görüntü, çap 36 px); hiç eritrosit yok
+    crop = np.full((90, 90, 3), (225, 205, 215), np.uint8)
+    cv2.circle(crop, (45, 45), 18, (95, 45, 140), -1, cv2.LINE_AA)
+    data = encode_png(crop)
+
+    at = AppTest.from_file(APP, default_timeout=TIMEOUT).run()
+    cards = at.radio(key="olcek_secimi")
+    expander = [e.label for e in at.expander]
+    check("varsayılan ve kartlar", cards.value == "oto" and len(cards.options) == 3 and "Elle gir" not in cards.options
+          and "Gelişmiş ayarlar" in expander and not at.checkbox(key="olcek_elle_acik").value
+          and not at.toggle(key="olcek_tek_hucre").value, f"{cards.value}, {list(cards.options)}")
+
+    def analyze(scale: dict | None) -> AppTest:
+        """Yapay kırpımı verilen ölçekle Tek görüntü modunda analiz eder."""
+        at.session_state[INPUT_KEY] = {"veri": data, "ad": "kirpim.png", "model": "v2",
+                                       **({"olcek": scale} if scale else {})}
+        return at.run(timeout=TIMEOUT)
+
+    analyze(None)
+    warned = any(SCALE_WARNING in b for b in html_bodies(at)) or any(SCALE_WARNING in w.value for w in at.warning)
+    check("eritrositsiz görüntüde uyarı", warned and not at.exception, note(at))
+    for crop_on in (False, True):
+        analyze({"scale": "la", "manual_diameter": None, "single_cell": crop_on})
+        shown = note(at)
+        pdf = pdf_from_button(at)
+        warned = any(SCALE_WARNING in b for b in html_bodies(at)) or any(SCALE_WARNING in w.value for w in at.warning)
+        ok = ("30,0 px (kaynak: hazır ayar, LeukemiaAttri 100x" in shown and ("tek hücre kırpımı" in shown) == crop_on
+              and pdf is not None
+              and (b"olcek: la 30.0 px" + (b" tek_hucre" if crop_on else b"")) in pdf and not warned and not problems(at))
+        check(f"hazır ayar{' + tek hücre kırpımı' if crop_on else ''}", ok, f"{shown} {problems(at)}")
+
+    # Widget yoluyla: hazır örnek + Gelişmiş ayarlar'dan elle giriş (kart seçimini geçersiz kılar)
+    at = AppTest.from_file(APP, default_timeout=TIMEOUT).run()
+    at.radio(key="olcek_secimi").set_value("munih")
+    at.checkbox(key="olcek_elle_acik").check().run(timeout=TIMEOUT)
+    at.number_input(key="olcek_elle_px").set_value(12.0).run(timeout=TIMEOUT)
+    at.button(key="analiz_et").click().run(timeout=TIMEOUT)
+    pdf = pdf_from_button(at)
+    check("elle giriş", "12,0 px (kaynak: elle)" in note(at) and pdf is not None
+          and b"olcek: elle 12.0 px" in pdf and not problems(at), f"{note(at)} {problems(at)}")
+    at.checkbox(key="olcek_elle_acik").uncheck().run(timeout=TIMEOUT)
+    check("ölçek değişince not", any("görüntü ölçeği bu analizdekinden farklı" in i.value for i in at.info))
+    at.button(key="analiz_et").click().run(timeout=TIMEOUT)
+    # Kaggle yaymasına bilerek yanlış ölçek: hücreler elenir, uygulama çökmeden "Değerlendirilemedi" der
+    check("Münih kartı", "96,0 px (kaynak: hazır ayar, Münih" in note(at) and not at.exception
+          and risk_level_shown(at) == "Değerlendirilemedi", f"{note(at)}, risk {risk_level_shown(at)}")
+
+    # Hasta modu: seçim aynı bileşenden geçer
+    at.radio(key="olcek_secimi").set_value("la")
+    at.radio(key=MODE_KEY).set_value(PATIENT_MODE).run(timeout=TIMEOUT)
+    at.radio(key="hasta_kaynak").set_value("Hazır örneklerden seç").run(timeout=TIMEOUT)
+    at.multiselect(key="hasta_ornekler").set_value(list(example_images().index[:2])).run(timeout=TIMEOUT)
+    at.button(key="hasta_analiz_et").click().run(timeout=TIMEOUT)
+    pdf = pdf_from_button(at, PATIENT_PDF_LABEL)
+    check("hasta modu", "30,0 px (kaynak: hazır ayar" in note(at) and pdf is not None
+          and b"olcek: la 30.0 px" in pdf and not problems(at), f"{note(at)} {problems(at)}")
+    at.session_state[PATIENT_KEY] = {"goruntuler": [
+        {"veri": example_bytes(example_images().iloc[0]["dosya_yolu"]), "ad": "ornek.jpg"},
+        {"veri": data, "ad": "kirpim.png"}], "model": "v2", "etiket": "Deneme"}
+    at.run(timeout=TIMEOUT)
+    check("hasta modunda uyarı", any(SCALE_WARNING in w.value and "2)" in w.value for w in at.warning),
+          str([w.value for w in at.warning]))
+    try:
+        resolve_scale("elle", None)
+        check("geçersiz elle değer", False, "hata verilmedi")
+    except ValueError:
+        check("geçersiz elle değer", True)
+    return errors
+
+
 def check_model_load_errors() -> list[str]:
     """
     Model yükleme hatalarının sonsuz bekleme yerine açık bir mesajla gösterildiğini doğrular:
@@ -655,41 +754,61 @@ def check_model_load_errors() -> list[str]:
     return errors
 
 
-def main() -> int:
+def check_all_examples() -> list[str]:
+    """Model seçiciyi ve 7 hazır örneği seçilebilen her modelle dener; hata metinlerini döndürür."""
+    from src.config import ANALYSIS_MODELS
+
+    errors = check_default_model()
+    for k, model_key in enumerate(ANALYSIS_MODELS):
+        print(f" Model {ANALYSIS_MODELS[model_key]['ad']}")
+        errors += check_examples(model_key, interactions=k == 0)
+    return errors
+
+
+def check_patients() -> list[str]:
+    """Hasta modunu iki modelle ve bozuk bir görüntüyle dener; hata metinlerini döndürür."""
+    return check_patient("v2", PATIENT_EXAMPLES) + check_patient("v4", None) + check_patient_bad_image()
+
+
+SECTIONS = {
+    "1": ("Sayfalar", check_pages),
+    "2": ("Model seçici ve hazır örnekler", check_all_examples),
+    "3": ("Hasta modu", check_patients),
+    "4": ("Hatalı girdiler", check_bad_inputs),
+    "5": ("Görünüm öğeleri", check_layout),
+    "6": ("Görüntü ölçeği", check_scale),
+    "7": ("Model yükleme hataları", check_model_load_errors),
+}
+
+
+def main(argv: list[str] | None = None) -> int:
     """
-    Tüm kontrolleri çalıştırır ve özeti yazdırır.
+    Kontrolleri çalıştırır ve özeti yazdırır.
+
+    Parametreler:
+        argv: Çalıştırılacak bölüm numaraları (SECTIONS); boşsa hepsi. Bölümler birbirinden bağımsızdır.
 
     Döndürür:
         Çıkış kodu (0 başarılı, 1 başarısız).
     """
     start = time.time()
+    chosen = (sys.argv[1:] if argv is None else argv) or list(SECTIONS)
+    unknown = [c for c in chosen if c not in SECTIONS]
+    if unknown:
+        print(f"Bilinmeyen bölüm: {unknown}; geçerli: {list(SECTIONS)}")
+        return 1
     errors = []
-    print("1) Sayfalar")
-    errors += check_pages()
-    from src.config import ANALYSIS_MODELS
-
-    print("2) Model seçici ve hazır örnekler")
-    errors += check_default_model()
-    for k, model_key in enumerate(ANALYSIS_MODELS):
-        print(f" Model {ANALYSIS_MODELS[model_key]['ad']}")
-        errors += check_examples(model_key, interactions=k == 0)
-    print("3) Hasta modu")
-    errors += check_patient("v2", PATIENT_EXAMPLES)
-    errors += check_patient("v4", None)
-    errors += check_patient_bad_image()
-    print("4) Hatalı girdiler")
-    errors += check_bad_inputs()
-    print("5) Görünüm öğeleri")
-    errors += check_layout()
-    print("6) Model yükleme hataları")
-    errors += check_model_load_errors()
+    for key in chosen:
+        title, func = SECTIONS[key]
+        print(f"{key}) {title}")
+        errors += func()
     print(f"\nSüre: {time.time() - start:.0f} sn")
     if errors:
         print(f"BAŞARISIZ: {len(errors)} sorun")
         for e in errors:
             print(f"  - {e}")
         return 1
-    print("TÜM KONTROLLER GEÇTİ")
+    print("TÜM KONTROLLER GEÇTİ" if len(chosen) == len(SECTIONS) else f"SEÇİLEN KONTROLLER GEÇTİ: {', '.join(chosen)}")
     return 0
 
 

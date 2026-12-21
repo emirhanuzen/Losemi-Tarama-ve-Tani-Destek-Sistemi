@@ -659,6 +659,30 @@ model yalnızca LeukemiaAttri laboratuvarında, uzman işaretli hücrelerle doğ
 segmentasyonuyla ve başka laboratuvarlarda doğrulanmadı; AML yönüne kayma bilinen bir sınırlamadır. Kaggle örnekleri
 256 px olduğundan eritrosit çapı ~10 px'tir (model 30 px ile eğitildi); arayüz bu durumda düşük çözünürlük notu düşer.
 
+**Görüntü ölçeği.** Hücre boyutları eritrosit çapına göre ölçülür. Tek hücre kırpımlarında eritrosit yarım ya da hiç
+olmadığı için otomatik tahmin yanılabilir. İki modda da ölçek seçilebilir:
+- **Otomatik (eritrositlerden tahmin):** varsayılan.
+- **LeukemiaAttri 100x (Pakistan):** 30 px (LA TRAIN medyanı). **Münih (Almanya):** 96 px (Münih AYAR bölümünün
+  medyanı). İkisi de görüntü küçültülmemişse geçerlidir.
+- **Gelişmiş ayarlar → Alyuvar çapını elle gir:** yüklenen görüntünün pikselinde.
+- **Tek hücre kırpımı** anahtarı: ortasında tek hücre olan dar kesitleri LeukemiaAttri değerlendirmesindeki yolla işler
+  (eritrosit 12 px'lik çalışma ölçeği, yalnızca orta kutuda K-means).
+
+Otomatik tahminde en az 3 tam (kenara değmeyen) eritrosit yoksa ya da çap 6–85 px dışındaysa sonuç düşük güvenle
+işaretlenir ve ölçek seçmeniz istenir. Bu bayrak hesaplanan sonucu değiştirmez: kilitli testte makro F1 aynı (0.986),
+361 görüntünün 12'sinin güveni Normal'den Düşük'e indi. PDF raporda kullanılan ölçek ve kaynağı yazar.
+
+LeukemiaAttri TEST'ten kesilmiş kırpımlarda (v4; ayar seçimi için kullanılmadı):
+
+| Ayar | 116 sağlıklı hücreden Healthy | Hasta tipi (Ek analiz) |
+|---|---|---|
+| Otomatik (önceki davranış) | 40 | 5/9 |
+| LeukemiaAttri 100x | 67 | 6/9 |
+| LeukemiaAttri 100x + Tek hücre kırpımı | **97** | 6/9 |
+| Projede raporlanan (tam görüntü, uzman kutusu) | 102 | 7/9 |
+
+Komut satırında: `python -m src.pipeline --goruntu <yol> --model v4 --olcek la --tek-hucre` (`--olcek elle --cap 30`).
+
 ## Proje yapısı
 
 ```
@@ -683,6 +707,7 @@ segmentasyonuyla ve başka laboratuvarlarda doğrulanmadı; AML yönüne kayma b
 │   ├── dataset.py               Veri indeksi, kopya tespiti (MD5, pHash, ORB/RANSAC), grup_id, görüntü tipi
 │   ├── preprocessing.py         Boyutlandırma, dolgu maskesi, renk normalizasyonu, Lab b*, medyan, CLAHE
 │   ├── preprocessing_analysis.py  Ön işleme yöntem ve parametre karşılaştırmaları
+│   ├── single_cell.py           Tek hücre kırpımı yolu (LeukemiaAttri değerlendirmesinin kutu işlemesi)
 │   ├── segmentation.py          Otsu, K-means, Watershed; eritrosit çapı tahmini; hücre çıkarma
 │   ├── segmentation_analysis.py   Segmentasyon karşılaştırması (etiket gerektirmeyen ölçütler)
 │   ├── features.py              58 şekil, renk ve GLCM doku özniteliği
