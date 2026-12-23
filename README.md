@@ -80,6 +80,18 @@ flowchart LR
 
 ## Veri seti
 
+> **Not:** Bu klasörde veri setlerinin kendisi yoktur. Veri setleri aşağıdaki bağlantılardan indirilip `data/raw/`
+> altına yerleştirilmelidir.
+
+| Veri seti | Kaynak (ülke) | Bağlantı | Projede kullanımı |
+|---|---|---|---|
+| **Leukemia Types** (Kaggle) | Belirtilmemiş | https://www.kaggle.com/datasets/sheikhlubna/leukemia-types | Ana veri seti: eğitim ve kilitli test (ALL, AML, Healthy; 1800 görüntü) |
+| **ALL-IDB** (ALL-IDB1, ALL-IDB2) | Milano Üniversitesi (İtalya) | https://scotti.di.unimi.it/all/ | Kaggle görüntülerinin kaynak tespiti, dış doğrulama, çok merkezli eğitim. Erişim, sayfadaki form doldurulup gönderilerek alınır. |
+| **AML-Cytomorphology_LMU** (Münih) | LMU Münih Üniversite Hastanesi (Almanya) | https://doi.org/10.7937/tcia.2019.36f5o9ld | Dış doğrulama ve çok merkezli eğitim (miyeloblast, lenfosit, nötrofil). Lisans: CC BY 3.0 |
+| **LeukemiaAttri** (MICCAI 2024) | ITU Lahor, Chughtai Lab (Pakistan) | https://github.com/intelligentMachines-ITU/Blood-Cancer-Dataset | H_100X_C1 alt kümesi (47 hasta): laboratuvardan bağımsız ALL/AML değerlendirmesi ve hasta düzeyi tanı |
+
+### Ana veri seti: Kaggle Leukemia Types
+
 - **Kaynak:** Kaggle — [Leukemia Types](https://www.kaggle.com/datasets/sheikhlubna/leukemia-types) (`sheikhlubna/leukemia-types`).
   Veri setinden yalnızca üç klasör kullanılır:
 
